@@ -19,9 +19,10 @@ interface ToolchainProgress {
   message: string;
 }
 
-interface ToolchainStatus {
+export interface ToolchainStatus {
   status: "ready" | "not_installed" | "needs_repair";
   platform?: string;
+  managed?: boolean;
   message?: string;
   version: string | null;
   path: string | null;
@@ -30,8 +31,10 @@ interface ToolchainStatus {
 interface Props {
   autoInstall?: boolean;
   onDefer?: () => void;
-  /** เรียกเมื่อ toolchain พร้อมใช้งาน (ติดตั้งใหม่หรือมีอยู่แล้ว) */
-  onReady: () => void;
+  /** AppShell owns the verified status. Standalone setup checks the SDK itself. */
+  status?: ToolchainStatus;
+  onRecheck?: () => Promise<ToolchainStatus>;
+  onReady?: () => void;
   /** URL ที่จะใช้ดาวน์โหลด ZIP (optional — ถ้าว่างจะใช้ default ใน Rust) */
   toolchainUrl?: string;
   /** แสดงเป็น mini widget ซ้ายล่าง (ใช้ตอน background download) */
@@ -44,6 +47,8 @@ interface Props {
 // ── Main Component ─────────────────────────────────────────────────────────────
 
 export default function ToolchainSetup({
+  status,
+  onRecheck,
   onReady,
   autoInstall = true,
   onDefer,
@@ -54,8 +59,11 @@ export default function ToolchainSetup({
 }: Props) {
   const [checkDone, setCheckDone] = useState(false);
   const [localIsDownloading, setLocalIsDownloading] = useState(false);
+  const [canRepair, setCanRepair] = useState(false);
+  const installingRef = useRef(false);
   const isDownloading = isInstalling ?? localIsDownloading;
   const setIsDownloading = (next: boolean) => {
+    installingRef.current = next;
     setLocalIsDownloading(next);
     onInstallingChange?.(next);
   };
@@ -69,16 +77,6 @@ export default function ToolchainSetup({
   const [showUrlInput, setShowUrlInput] = useState(false);
   const [logs, setLogs] = useState<string[]>([]);
   const logsRef = useRef<HTMLDivElement>(null);
-  const onReadyRef = useRef(onReady);
-  onReadyRef.current = onReady;
-  const readyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const notifyReady = () => {
-    if (readyTimerRef.current !== null) clearTimeout(readyTimerRef.current);
-    readyTimerRef.current = setTimeout(() => {
-      readyTimerRef.current = null;
-      onReadyRef.current();
-    }, 500);
-  };
   // Auto-start countdown (ไม่สามารถยกเลิกได้)
   const [countdown, setCountdown] = useState<number | null>(null);
   // Mini widget state
@@ -96,48 +94,50 @@ export default function ToolchainSetup({
   useEffect(() => {
     const unlisten = listen<ToolchainProgress>("toolchain-progress", (event) => {
       const p = event.payload;
-      setProgress(p.stage === "done" ? { stage: "extracting", percent: 99, message: "Verifying installed toolchain paths..." } : p);
+      if (p.stage === "done") {
+        setProgress({ stage: "extracting", percent: 99, message: "Verifying ESP-IDF..." });
+        // The initiating action rechecks once its IPC call resolves, even if this event is lost.
+        if (!onRecheck && !installingRef.current) void checkToolchain();
+        return;
+      }
+      setProgress(p);
       setLogs((prev) => [...prev, `[${p.stage.toUpperCase()}] ${p.message}`]);
 
-      if (p.stage === "done") {
-        setIsDownloading(false);
-        void checkToolchain();
-      }
-      if (p.stage === "error") {
-        setIsDownloading(false);
+      if (p.stage === "error" || p.stage === "cancelled") {
         setErrorMsg(p.message);
       }
     });
 
     return () => {
-      if (readyTimerRef.current !== null) clearTimeout(readyTimerRef.current);
       unlisten.then((f) => f()).catch(console.error);
     };
   }, []);
 
-  // ── Check toolchain status on mount ─────────────────────────────────────
   useEffect(() => {
-    checkToolchain();
-  }, []);
+    if (status) showStatus(status);
+    else void checkToolchain();
+  }, [status]);
+
+  const showStatus = (report: ToolchainStatus) => {
+    setCheckDone(true);
+    setCanRepair(report.status === "needs_repair" && report.platform === "windows" && !!report.managed);
+    setCountdown(autoInstall && report.status === "not_installed" ? 5 : null);
+    if (report.status === "ready") {
+      setErrorMsg("");
+      setProgress({ stage: "done", percent: 100, message: "ESP-IDF ready." });
+      onReady?.();
+      return;
+    }
+    setErrorMsg(report.message || (report.status === "needs_repair" ? "ESP-IDF needs repair" : ""));
+    setProgress({ stage: "downloading", percent: 0, message: "เลือกติดตั้งสำหรับลงบอร์ด หรือใช้ Simulator ก่อนได้" });
+  };
 
   const checkToolchain = async () => {
     try {
-      const status = (await invoke("check_toolchain")) as ToolchainStatus;
-      setCheckDone(true);
-      setErrorMsg(status.message || "");
-
-      if (status.status === "ready") {
-        // Toolchain มีอยู่แล้ว → ผ่านไฟเลย
-        setProgress({ stage: "done", percent: 100, message: `Toolchain v${status.version} ready.` });
-        notifyReady();
-      } else {
-        // not_installed → เริ่ม auto-countdown 5 วินาที (ไม่สามารถยกเลิกได้)
-        setCountdown(autoInstall ? 5 : null);
-        if (!autoInstall) setProgress({ stage: "downloading", percent: 0, message: "เลือกติดตั้งสำหรับลงบอร์ด หรือใช้ Simulator ก่อนได้" });
-      }
+      if (onRecheck) await onRecheck();
+      else showStatus(await invoke<ToolchainStatus>("check_toolchain"));
     } catch (err) {
-      setCheckDone(true);
-      setErrorMsg(String(err));
+      showStatus({ status: "needs_repair", message: String(err), version: null, path: null });
     }
   };
 
@@ -164,12 +164,12 @@ export default function ToolchainSetup({
         url: customUrl.trim() || null,
         installDir,
       });
-      setIsDownloading(false);
       await checkToolchain(); // Also handles a missed progress event.
     } catch (err) {
       const msg = String(err);
       setErrorMsg(msg);
       setProgress({ stage: "error", percent: 0, message: msg });
+    } finally {
       setIsDownloading(false);
     }
   };
@@ -177,15 +177,16 @@ export default function ToolchainSetup({
   const [isRepairing, setIsRepairing] = useState(false);
 
   const repairPaths = async () => {
+    if (isDownloading) return;
+    setCountdown(null);
     setIsRepairing(true);
     setIsDownloading(true);
+    setProgress({ stage: "extracting", percent: 0, message: "Repairing Python paths..." });
     setErrorMsg("");
     setLogs(prev => [...prev, "[REPAIR] Verifying and repairing the installed SDK..."]);
     try {
-      const result = await invoke("repair_toolchain_paths") as string;
-      setLogs(prev => [...prev, `[REPAIR] ${result}`]);
-      // Re-check toolchain after repair
-      setTimeout(() => checkToolchain(), 500);
+      await invoke("repair_toolchain_paths");
+      await checkToolchain();
     } catch (err) {
       const msg = String(err);
       setErrorMsg(msg);
@@ -278,7 +279,7 @@ export default function ToolchainSetup({
           {/* Label */}
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ fontSize: "11px", fontWeight: 700, color: isError ? "#f87171" : "#93c5fd", letterSpacing: "0.3px", textTransform: "uppercase" }}>
-              {isDownloading
+              {isRepairing ? "Repairing Python..." : isDownloading
                 ? progress.stage === "extracting" ? "Extracting..." : "Downloading..."
                 : isError ? "Setup Error"
                 : isReady ? "Toolchain Ready!"
@@ -366,10 +367,15 @@ export default function ToolchainSetup({
               </div>
             )}
 
-            {/* Retry button on error */}
+            {canRepair && !isDownloading && (
+              <button className="mt-2 w-full p-2 rounded bg-neutral-700 text-amber-300 text-xs" onClick={repairPaths}>
+                Repair Python Paths
+              </button>
+            )}
             {isError && !isDownloading && (
               <button
                 onClick={() => { setCountdown(null); startDownload(); }}
+                disabled={!storage.ready}
                 style={{
                   width: "100%", padding: "7px", borderRadius: "8px", border: "none",
                   background: "linear-gradient(135deg, #1d4ed8, #3b82f6)",

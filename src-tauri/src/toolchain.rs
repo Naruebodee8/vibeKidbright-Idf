@@ -25,8 +25,8 @@ use tauri::{AppHandle, Emitter, Manager};
 ///
 /// โครงสร้างหลังแตกไฟล์:
 ///   toolchain/
-///     esp-idf/          ← มาจาก frameworks.zip
-///     .espressif/       ← มาจาก tools.zip
+///     frameworks/esp-idf-v*/  ← frameworks.zip
+///     tools/                  ← tools.zip
 ///     .toolchain_ready  ← sentinel file
 ///
 /// รองรับ Google Drive URL ด้วย (แปลงอัตโนมัติ)
@@ -42,7 +42,7 @@ const TOOLCHAIN_PARTS: &[(&str, &str)] = &[
     ),
 ];
 
-/// ชื่อ "sentinel file" — ถ้าไฟล์นี้มีอยู่ แปลว่า toolchain สมบูรณ์แล้ว
+/// Installation marker only. The SDK can be damaged or moved after installation.
 const SENTINEL_FILE: &str = ".toolchain_ready";
 
 /// เวอร์ชัน toolchain
@@ -82,11 +82,22 @@ fn install_flag() -> Arc<AtomicBool> {
         .clone()
 }
 
-fn replace_install_directory(staging_dir: &Path, final_dir: &Path) -> Result<(), String> {
+async fn activate_toolchain(staging_dir: &Path, final_dir: &Path) -> Result<(), String> {
+    // An archive cannot vouch for the interpreter on this machine.
+    let marker = staging_dir.join(SENTINEL_FILE);
+    if marker.exists() {
+        std::fs::remove_file(&marker)
+            .map_err(|e| format!("Cannot clear {}: {e}", marker.display()))?;
+    }
     let backup_dir = final_dir.with_extension("backup");
     if backup_dir.exists() {
-        std::fs::remove_dir_all(&backup_dir)
-            .map_err(|e| format!("Failed to remove stale toolchain backup: {}", e))?;
+        if !final_dir.exists() {
+            std::fs::rename(&backup_dir, final_dir)
+                .map_err(|e| format!("Cannot recover previous toolchain: {e}"))?;
+        } else {
+            std::fs::remove_dir_all(&backup_dir)
+                .map_err(|e| format!("Failed to remove stale toolchain backup: {}", e))?;
+        }
     }
 
     let had_previous = final_dir.exists();
@@ -95,14 +106,26 @@ fn replace_install_directory(staging_dir: &Path, final_dir: &Path) -> Result<(),
             .map_err(|e| format!("Failed to stage previous toolchain: {}", e))?;
     }
 
-    if let Err(error) = std::fs::rename(staging_dir, final_dir) {
-        if had_previous {
-            let _ = std::fs::rename(&backup_dir, final_dir);
+    let activation = async {
+        std::fs::rename(staging_dir, final_dir)
+            .map_err(|e| format!("Cannot activate SDK at {}: {e}", final_dir.display()))?;
+        verify_and_mark(final_dir).await
+    }
+    .await;
+    if let Err(error) = activation {
+        if !staging_dir.exists() {
+            std::fs::rename(final_dir, staging_dir).map_err(|e| {
+                format!(
+                    "{error}. Cannot move failed SDK aside: {e}. Backup: {}",
+                    backup_dir.display()
+                )
+            })?;
         }
-        return Err(format!(
-            "Failed to activate downloaded toolchain: {}",
-            error
-        ));
+        if had_previous {
+            std::fs::rename(&backup_dir, final_dir)
+                .map_err(|e| format!("{error}. Restore {} failed: {e}", backup_dir.display()))?;
+        }
+        return Err(error);
     }
 
     if had_previous {
@@ -111,12 +134,29 @@ fn replace_install_directory(staging_dir: &Path, final_dir: &Path) -> Result<(),
     Ok(())
 }
 
-fn activate_toolchain(staging: &Path, installed: &Path) -> Result<(), String> {
-    replace_install_directory(staging, installed)?;
-    patch_venv_paths(installed)?;
-    std::fs::write(installed.join(SENTINEL_FILE), TOOLCHAIN_VERSION)
-        .map_err(|e| format!("Failed to mark installed toolchain ready: {e}"))?;
-    Ok(())
+async fn repair_and_verify(root: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        crate::windows_idf::Sdk::managed(root)?
+            .repair_and_verify()
+            .await
+    }
+    #[cfg(not(windows))]
+    {
+        patch_venv_paths(root)
+    }
+}
+
+async fn verify_and_mark(root: &Path) -> Result<(), String> {
+    let marker = root.join(SENTINEL_FILE);
+    // An interrupted or failed repair must not fall back to the quick check.
+    if marker.is_file() {
+        std::fs::remove_file(&marker)
+            .map_err(|e| format!("Cannot clear {} before repair: {e}", marker.display()))?;
+    }
+    repair_and_verify(root).await?;
+    std::fs::write(&marker, TOOLCHAIN_VERSION)
+        .map_err(|e| format!("Cannot mark SDK ready at {}: {e}", marker.display()))
 }
 
 // ── Progress event payload ────────────────────────────────────────────────────
@@ -153,9 +193,60 @@ pub fn get_toolchain_dir(app: &AppHandle) -> Result<PathBuf, String> {
     crate::toolchain_storage::resolve_location(&base)
 }
 
-/// ตรวจสอบว่า toolchain พร้อมใช้งานหรือยัง
-fn is_toolchain_ready(toolchain_dir: &Path) -> bool {
-    toolchain_dir.join(SENTINEL_FILE).exists()
+/// A completed installation still requires a live Python check on Windows.
+fn has_install_marker(toolchain_dir: &Path) -> bool {
+    toolchain_dir.join(SENTINEL_FILE).is_file()
+}
+
+#[cfg(windows)]
+async fn windows_status(
+    root: &Path,
+    active: Result<(PathBuf, PathBuf), String>,
+) -> serde_json::Value {
+    let managed = active.as_ref().map_or(true, |pair| {
+        crate::esp_idf::resolve_managed_idf_pair(root).as_ref() == Some(pair)
+    });
+    if active.is_err() && !has_install_marker(root) {
+        return serde_json::json!({"status":"not_installed", "version":null, "path":null,
+            "platform":"windows", "managed":true});
+    }
+    let path = match &active {
+        Ok((idf, _)) if !managed => idf.clone(),
+        _ => root.to_path_buf(),
+    };
+    let checked = async {
+        let pair = active.map_err(|_| {
+            format!(
+                "Missing ESP-IDF tools/idf.py or tools directory under {}",
+                root.display()
+            )
+        })?;
+        let sdk = crate::windows_idf::Sdk::from_paths(pair)?;
+        if managed && !has_install_marker(root) {
+            return Err(
+                "SDK verification incomplete. Run Repair Python Paths or reinstall ESP-IDF.".into(),
+            );
+        }
+        sdk.check().await?;
+        Ok::<_, String>(sdk)
+    }
+    .await;
+    match checked {
+        Ok(sdk) => {
+            let version = if managed {
+                std::fs::read_to_string(root.join(SENTINEL_FILE))
+                    .ok()
+                    .map(|s| s.trim().to_owned())
+            } else {
+                None
+            };
+            serde_json::json!({"status":"ready", "version":version, "path":path, "platform":"windows",
+                "managed":managed, "idf_path":sdk.idf, "tools_path":sdk.tools,
+                "python_venv":sdk.venv, "python_bin":sdk.python})
+        }
+        Err(error) => serde_json::json!({"status":"needs_repair", "version":null, "path":path,
+            "platform":"windows", "managed":managed, "message":error}),
+    }
 }
 
 // ── Tauri Commands ────────────────────────────────────────────────────────────
@@ -172,34 +263,48 @@ pub async fn get_toolchain_storage(app_handle: AppHandle, directory: Option<Stri
 
 
 /// ตรวจสอบสถานะ toolchain — frontend เรียกตอนเปิดแอป
-/// Returns: "ready" | "not_installed" | { version, path }
+/// Returns ready, needs_repair or not_installed with the selected SDK location.
 #[tauri::command]
 pub async fn check_toolchain(app_handle: AppHandle) -> Result<serde_json::Value, String> {
     #[cfg(target_os = "macos")]
-    { return check_native_toolchain(app_handle).await; }
+    {
+        return check_native_toolchain(app_handle).await;
+    }
     let dir = get_toolchain_dir(&app_handle)?;
     crate::esp_idf::invalidate_idf_environment();
-    auto_repair_on_startup(&dir);
+    #[cfg(windows)]
+    {
+        let paths = crate::esp_idf::resolve_idf_paths(&app_handle);
+        let report = windows_status(&dir, paths).await;
+        if let Some(message) = report["message"].as_str() {
+            crate::windows_idf::log_failure(&app_handle, "check", message);
+        }
+        Ok(report)
+    }
+    #[cfg(not(windows))]
+    {
+        auto_repair_on_startup(&dir);
 
-    if is_toolchain_ready(&dir) {
-        // อ่าน version จาก sentinel file
-        let sentinel = dir.join(SENTINEL_FILE);
-        let version = std::fs::read_to_string(&sentinel)
-            .unwrap_or_else(|_| "unknown".to_string())
-            .trim()
-            .to_string();
+        if has_install_marker(&dir) {
+            // อ่าน version จาก sentinel file
+            let sentinel = dir.join(SENTINEL_FILE);
+            let version = std::fs::read_to_string(&sentinel)
+                .unwrap_or_else(|_| "unknown".to_string())
+                .trim()
+                .to_string();
 
-        Ok(serde_json::json!({
-            "status": "ready",
-            "version": version,
-            "path": dir.to_string_lossy()
-        }))
-    } else {
-        Ok(serde_json::json!({
-            "status": "not_installed",
-            "version": null,
-            "path": null
-        }))
+            Ok(serde_json::json!({
+                "status": "ready",
+                "version": version,
+                "path": dir.to_string_lossy()
+            }))
+        } else {
+            Ok(serde_json::json!({
+                "status": "not_installed",
+                "version": null,
+                "path": null
+            }))
+        }
     }
 }
 
@@ -233,30 +338,28 @@ pub async fn download_toolchain(
     if let Some(dir) = requested { crate::toolchain_storage::validate_location(&app_data, dir)?; }
     // Do not demand 12 GiB or move anything when the selected SDK is already ready.
     let existing = requested.unwrap_or(&current_dir);
-    let toolchain_dir = if is_toolchain_ready(existing) {
-        existing.to_path_buf()
-    } else {
-        // Checked before deleting staging data or opening any network connection.
-        crate::toolchain_storage::select_install_dir(&app_data, requested)?
-    };
-
-    // ถ้ามีอยู่แล้ว ข้ามเลย
-    if is_toolchain_ready(&toolchain_dir) {
-        if toolchain_dir != current_dir { crate::toolchain_storage::save_location(&app_data, &toolchain_dir)?; }
-        auto_repair_on_startup(&toolchain_dir);
-        crate::esp_idf::invalidate_idf_environment();
-        emit_progress(&app_handle, "done", 100, "Toolchain ready.");
-        return Ok(format!(
-            "Toolchain already installed at {}",
-            toolchain_dir.display()
-        ));
+    if has_install_marker(existing) {
+        emit_progress(&app_handle, "extracting", 0, "Checking the existing ESP-IDF installation...");
+        match repair_and_verify(existing).await {
+            Ok(()) => {
+                if existing != current_dir { crate::toolchain_storage::save_location(&app_data, existing)?; }
+                crate::esp_idf::invalidate_idf_environment();
+                emit_progress(&app_handle, "done", 100, "Toolchain verified.");
+                return Ok(format!("Toolchain already installed at {}", existing.display()));
+            }
+            Err(error) => {
+                #[cfg(windows)]
+                crate::windows_idf::log_failure(&app_handle, "existing SDK", &error);
+                emit_progress(&app_handle, "downloading", 0, &format!("Reinstalling SDK after verification failed: {error}"));
+            }
+        }
     }
+    let toolchain_dir = crate::toolchain_storage::select_install_dir(&app_data, requested)?;
 
     // Reset cancel flag
     cancel_flag().store(false, Ordering::SeqCst);
 
-    // Download and extract away from the live directory. Only a complete install
-    // (including its sentinel) is renamed into place.
+    // Extract separately. Verify at the final path before committing the marker.
     let staging_dir = toolchain_dir.with_extension("installing");
     if staging_dir.exists() {
         std::fs::remove_dir_all(&staging_dir)
@@ -296,7 +399,10 @@ pub async fn download_toolchain(
         return Err(error);
     }
 
-    if let Err(error) = activate_toolchain(&staging_dir, &toolchain_dir) {
+    emit_progress(&app_handle, "extracting", 99, "Verifying ESP-IDF and Python...");
+    if let Err(error) = activate_toolchain(&staging_dir, &toolchain_dir).await {
+        #[cfg(windows)]
+        crate::windows_idf::log_failure(&app_handle, "activation", &error);
         let _ = std::fs::remove_dir_all(&staging_dir);
         return Err(error);
     }
@@ -341,17 +447,30 @@ pub async fn remove_toolchain(app_handle: AppHandle) -> Result<String, String> {
 #[tauri::command]
 pub async fn repair_toolchain_paths(app_handle: AppHandle) -> Result<String, String> {
     #[cfg(target_os = "macos")]
-    { return download_toolchain(app_handle, None, None).await; }
+    {
+        return download_toolchain(app_handle, None, None).await;
+    }
+    let _install_guard = try_acquire_install(install_flag())?;
     let toolchain_dir = get_toolchain_dir(&app_handle)?;
     if !toolchain_dir.exists() {
         return Err("Toolchain not installed yet. Please install it first.".to_string());
     }
 
-    // Run the venv path patcher
-    let dir = toolchain_dir.clone();
-    tokio::task::spawn_blocking(move || patch_venv_paths(&dir))
-        .await
-        .map_err(|e| format!("Task panicked: {}", e))??;
+    #[cfg(windows)]
+    if let Ok(active) = crate::esp_idf::resolve_idf_paths(&app_handle) {
+        if crate::esp_idf::resolve_managed_idf_pair(&toolchain_dir).as_ref() != Some(&active) {
+            return Err(
+                "A custom SDK is active. Check the IDF and tools paths in Setup / Repair ESP-IDF."
+                    .into(),
+            );
+        }
+    }
+    #[cfg(windows)]
+    verify_and_mark(&toolchain_dir).await.inspect_err(|error| {
+        crate::windows_idf::log_failure(&app_handle, "repair", error);
+    })?;
+    #[cfg(not(windows))]
+    repair_and_verify(&toolchain_dir).await?;
 
     crate::esp_idf::invalidate_idf_environment();
     Ok(format!(
@@ -363,42 +482,62 @@ pub async fn repair_toolchain_paths(app_handle: AppHandle) -> Result<String, Str
 /// คืนค่า path สำคัญต่างๆ ของ toolchain ให้ frontend ตรวจสอบ
 #[tauri::command]
 pub async fn get_toolchain_paths(app_handle: AppHandle) -> Result<serde_json::Value, String> {
+    #[cfg(windows)]
+    {
+        let base = get_toolchain_dir(&app_handle)?;
+        let report = check_toolchain(app_handle.clone()).await?;
+        let ready = report["status"] == "ready";
+        let paths = crate::esp_idf::resolve_idf_paths(&app_handle).ok();
+        return Ok(serde_json::json!({
+            "toolchain_dir":base, "idf_path":paths.as_ref().map(|pair| &pair.0),
+            "tools_path":paths.as_ref().map(|pair| &pair.1),
+            "idf_exists":paths.as_ref().is_some_and(|pair| pair.0.join("tools/idf.py").is_file()),
+            "tools_exists":paths.as_ref().is_some_and(|pair| pair.1.is_dir()),
+            "python_venv":report["python_venv"], "python_bin":report["python_bin"],
+            "python_ready":ready, "ready":ready, "message":report["message"]
+        }));
+    }
     #[cfg(target_os = "macos")]
     {
         let base = get_toolchain_dir(&app_handle)?;
         let sdk = native_sdk(&app_handle)?;
         let python = crate::macos_idf::find_python(&sdk.tools).ok();
         let report = check_native_toolchain(app_handle).await?;
-        return Ok(serde_json::json!({"toolchain_dir":base,"idf_path":sdk.idf,"tools_path":sdk.tools,
+        return Ok(
+            serde_json::json!({"toolchain_dir":base,"idf_path":sdk.idf,"tools_path":sdk.tools,
             "idf_exists":sdk.idf.join("tools/idf.py").exists(),"tools_exists":sdk.tools.exists(),
-            "python_bin":python,"python_ready":report["status"]=="ready","ready":report["status"]=="ready"}));
+            "python_bin":python,"python_ready":report["status"]=="ready","ready":report["status"]=="ready"}),
+        );
     }
-    let base = get_toolchain_dir(&app_handle)?;
-    let idf_path = base.join("esp-idf");
-    let tools_path = base.join(".espressif");
-    let python_env_dir = tools_path.join("python_env");
+    #[cfg(not(windows))]
+    {
+        let base = get_toolchain_dir(&app_handle)?;
+        let idf_path = base.join("esp-idf");
+        let tools_path = base.join(".espressif");
+        let python_env_dir = tools_path.join("python_env");
 
-    // หา python venv ที่มีอยู่
-    let python_venv = find_first_venv(&python_env_dir);
-    let python_bin = python_venv.as_deref().map(|v| {
-        if cfg!(windows) {
-            v.join("Scripts").join("python.exe")
-        } else {
-            v.join("bin").join("python3")
-        }
-    });
+        // หา python venv ที่มีอยู่
+        let python_venv = find_first_venv(&python_env_dir);
+        let python_bin = python_venv.as_deref().map(|v| {
+            if cfg!(windows) {
+                v.join("Scripts").join("python.exe")
+            } else {
+                v.join("bin").join("python3")
+            }
+        });
 
-    Ok(serde_json::json!({
-        "toolchain_dir":  base.to_string_lossy(),
-        "idf_path":       idf_path.to_string_lossy(),
-        "tools_path":     tools_path.to_string_lossy(),
-        "idf_exists":     idf_path.join("tools/idf.py").exists(),
-        "tools_exists":   tools_path.exists(),
-        "python_venv":    python_venv.as_deref().map(|p| p.to_string_lossy().to_string()),
-        "python_bin":     python_bin.as_deref().map(|p| p.to_string_lossy().to_string()),
-        "python_ready":   python_bin.map(|p| p.exists()).unwrap_or(false),
-        "ready":          is_toolchain_ready(&base),
-    }))
+        Ok(serde_json::json!({
+            "toolchain_dir":  base.to_string_lossy(),
+            "idf_path":       idf_path.to_string_lossy(),
+            "tools_path":     tools_path.to_string_lossy(),
+            "idf_exists":     idf_path.join("tools/idf.py").exists(),
+            "tools_exists":   tools_path.exists(),
+            "python_venv":    python_venv.as_deref().map(|p| p.to_string_lossy().to_string()),
+            "python_bin":     python_bin.as_deref().map(|p| p.to_string_lossy().to_string()),
+            "python_ready":   python_bin.map(|p| p.exists()).unwrap_or(false),
+            "ready":          has_install_marker(&base),
+        }))
+    }
 }
 
 // ── Core Logic: Download + Extract ───────────────────────────────────────────
@@ -718,16 +857,15 @@ pub async fn build_firmware_with_toolchain(
     project_dir: String,
     extra_args: Option<Vec<String>>,
 ) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        let mut args=vec!["build".to_string()];
-        if let Some(extra)=extra_args {args.extend(extra);}
-        crate::esp_idf::run_shell_command(app_handle,"idf.py".into(),args,Some(project_dir)).await?;
+    if cfg!(any(target_os = "macos", windows)) {
+        let mut args = vec!["build".to_string()];
+        args.extend(extra_args.unwrap_or_default());
+        crate::esp_idf::run_shell_command(app_handle, "idf.py".into(), args, Some(project_dir)).await?;
         return Ok(());
     }
     let toolchain_dir = get_toolchain_dir(&app_handle)?;
 
-    if !is_toolchain_ready(&toolchain_dir) {
+    if !has_install_marker(&toolchain_dir) {
         return Err(
             "Toolchain is not installed yet. Please run download_toolchain() first.".to_string(),
         );
@@ -1080,6 +1218,7 @@ fn find_python_in_dir(dir: &Path, depth: u32, max_depth: u32) -> Option<PathBuf>
 /// Called at app startup: silently patch pyvenv.cfg files so Python paths always
 /// reflect the current machine's toolchain install location.
 /// Safe to call even if toolchain is not installed (no-op).
+#[cfg(not(windows))]
 pub fn auto_repair_on_startup(toolchain_dir: &Path) {
     // Native virtualenvs must retain their real base Python, not point at bin/.
     #[cfg(target_os = "macos")]
@@ -1106,6 +1245,7 @@ pub fn auto_repair_on_startup(toolchain_dir: &Path) {
 /// We fix this by:
 ///   1. Finding the bundled idf-python executable under toolchain/tools/idf-python/
 ///   2. Rewriting `home = <anything>` → `home = <bundled_python_dir>` in every pyvenv.cfg.
+#[cfg(not(windows))]
 fn patch_venv_paths(toolchain_dir: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     { let _ = toolchain_dir; return Ok(()); }
@@ -1214,6 +1354,7 @@ fn patch_venv_paths(toolchain_dir: &Path) -> Result<(), String> {
 }
 
 /// Recursively collect all `pyvenv.cfg` files under `dir` (max depth 8).
+#[cfg(not(windows))]
 fn collect_pyvenv_cfgs(dir: &Path, out: &mut Vec<PathBuf>) {
     fn walk(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
         if depth > 8 {
@@ -1235,6 +1376,7 @@ fn collect_pyvenv_cfgs(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// Walk `dir` up to `max_depth` and return the first directory containing python.exe / python3.
+#[cfg(not(windows))]
 fn find_python_dir(dir: &Path, depth: u32, max_depth: u32) -> Option<PathBuf> {
     if depth > max_depth {
         return None;
@@ -1543,23 +1685,26 @@ mod tests {
         assert!(try_acquire_install(flag).is_ok());
     }
 
-    #[test]
-    fn staged_install_is_renamed_only_when_complete() {
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn failed_activation_restores_the_previous_sdk_and_rejects_an_archived_marker() {
         let tmp = tempfile::tempdir().unwrap();
         let final_dir = tmp.path().join("toolchain");
         let staging_dir = tmp.path().join("toolchain.installing");
+        fs::create_dir_all(&final_dir).unwrap();
+        fs::write(final_dir.join(SENTINEL_FILE), "previous").unwrap();
         fs::create_dir_all(&staging_dir).unwrap();
         fs::write(staging_dir.join(SENTINEL_FILE), TOOLCHAIN_VERSION).unwrap();
 
-        replace_install_directory(&staging_dir, &final_dir).unwrap();
-
-        assert!(!staging_dir.exists());
-        assert!(is_toolchain_ready(&final_dir));
+        let error = activate_toolchain(&staging_dir, &final_dir).await.unwrap_err();
+        assert!(error.contains("idf.py"), "{error}");
+        assert!(!has_install_marker(&staging_dir));
+        assert_eq!(fs::read_to_string(final_dir.join(SENTINEL_FILE)).unwrap(), "previous");
     }
 
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn activation_patches_python_to_final_path_before_becoming_ready() {
+    #[cfg(all(not(target_os = "macos"), not(windows)))]
+    #[tokio::test]
+    async fn activation_patches_python_to_final_path_before_becoming_ready() {
         let temp = tempfile::tempdir().unwrap();
         let installed = temp.path().join("toolchain");
         let staging = temp.path().join("toolchain.installing");
@@ -1569,14 +1714,14 @@ mod tests {
         fs::create_dir_all(&venv).unwrap();
         fs::write(python.join(if cfg!(windows) { "python.exe" } else { "python3" }), "fixture").unwrap();
         fs::write(venv.join("pyvenv.cfg"), "home = stale-machine-path\n").unwrap();
-        assert!(!is_toolchain_ready(&installed));
-        activate_toolchain(&staging, &installed).unwrap();
+        assert!(!has_install_marker(&installed));
+        activate_toolchain(&staging, &installed).await.unwrap();
         let config = fs::read_to_string(installed.join("tools/python_env/idf5.5_py3.11_env/pyvenv.cfg")).unwrap();
         let home = config.lines().find_map(|line| line.strip_prefix("home = ")).unwrap();
         assert_eq!(dunce::canonicalize(home).unwrap(), dunce::canonicalize(installed.join("tools/idf-python/3.11.2")).unwrap());
         assert!(!config.contains(".installing"));
         assert!(!staging.exists());
-        assert!(is_toolchain_ready(&installed));
+        assert!(has_install_marker(&installed));
     }
 
     // ── extract_gdrive_token ──────────────────────────────────────────────────
@@ -1640,15 +1785,132 @@ mod tests {
         assert_eq!(resolve_download_url(url), url);
     }
 
-    // ── is_toolchain_ready ────────────────────────────────────────────────────
-
-    #[test]
-    fn toolchain_ready_requires_sentinel_file() {
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn marker_alone_or_missing_or_broken_python_never_reports_ready() {
         let tmp = tempfile::tempdir().unwrap();
-        assert!(!is_toolchain_ready(tmp.path()));
+        let root = tmp.path().join("เครื่อง ทดสอบ");
+        fs::create_dir_all(&root).unwrap();
+        let status = windows_status(&root, Err("missing SDK".into())).await;
+        assert_eq!(status["status"], "not_installed");
+        fs::write(root.join(SENTINEL_FILE), "1.0.1").unwrap();
+        let status = windows_status(&root, Err("missing SDK".into())).await;
+        assert_eq!(status["status"], "needs_repair");
+        assert!(status["message"].as_str().unwrap().contains("idf.py"));
 
-        fs::write(tmp.path().join(SENTINEL_FILE), "v1").unwrap();
-        assert!(is_toolchain_ready(tmp.path()));
+        let framework = root.join("frameworks/esp-idf-v5.5.4/tools");
+        let scripts = root.join("tools/python_env/idf5.5_py3.11_env/Scripts");
+        fs::create_dir_all(&framework).unwrap();
+        fs::create_dir_all(&scripts).unwrap();
+        fs::write(framework.join("idf.py"), "# fixture").unwrap();
+        let pair = crate::esp_idf::resolve_managed_idf_pair(&root).unwrap();
+        let missing = windows_status(&root, Ok(pair.clone())).await;
+        assert_eq!(missing["status"], "needs_repair");
+        assert!(missing["message"].as_str().unwrap().contains("Python"));
+
+        fs::write(scripts.join("python.exe"), "invalid executable").unwrap();
+        let broken = windows_status(&root, Ok(pair)).await;
+        assert_eq!(broken["status"], "needs_repair");
+        assert!(broken["message"].as_str().unwrap().contains("python.exe"));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn repair_only_changes_active_config_and_propagates_read_write_and_launch_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("ชื่อ ไทย");
+        let framework = root.join("frameworks/esp-idf-v5.5.4/tools");
+        let venv = root.join("tools/python_env/idf5.5_py3.11_env");
+        let python = root.join("tools/idf-python/3.11.2");
+        fs::create_dir_all(&framework).unwrap();
+        fs::create_dir_all(venv.join("Scripts")).unwrap();
+        fs::create_dir_all(&python).unwrap();
+        fs::write(framework.join("idf.py"), "# fixture").unwrap();
+        fs::write(framework.join("pyvenv.cfg"), "other venv").unwrap();
+        fs::write(python.join("python.exe"), "fixture").unwrap();
+        fs::write(venv.join("Scripts/python.exe"), "invalid executable").unwrap();
+
+        let cfg = venv.join("pyvenv.cfg");
+        let error = repair_and_verify(&root).await.unwrap_err();
+        assert!(
+            error.contains("Cannot read") && error.contains("pyvenv.cfg"),
+            "{error}"
+        );
+        let stale = "home = stale\r\nversion = 3.11.2\r\n";
+        fs::write(&cfg, stale).unwrap();
+        let writable = fs::metadata(&cfg).unwrap().permissions();
+        let mut readonly = writable.clone();
+        readonly.set_readonly(true);
+        fs::set_permissions(&cfg, readonly).unwrap();
+        fs::write(root.join(SENTINEL_FILE), "1.0.1").unwrap();
+        let failed = verify_and_mark(&root).await;
+        fs::set_permissions(&cfg, writable).unwrap();
+        assert!(failed.unwrap_err().contains("Cannot write"));
+        assert!(!has_install_marker(&root));
+        let pair = crate::esp_idf::resolve_managed_idf_pair(&root).unwrap();
+        assert_eq!(
+            windows_status(&root, Ok(pair)).await["status"],
+            "needs_repair"
+        );
+        assert_eq!(fs::read_to_string(&cfg).unwrap(), stale);
+
+        let error = repair_and_verify(&root).await.unwrap_err();
+        assert!(error.contains("python.exe"), "{error}");
+        let home = format!("home = {}", dunce::canonicalize(&python).unwrap().display());
+        assert_eq!(
+            fs::read_to_string(&cfg).unwrap(),
+            format!("{home}\r\nversion = 3.11.2\r\n")
+        );
+        assert_eq!(
+            fs::read_to_string(framework.join("pyvenv.cfg")).unwrap(),
+            "other venv"
+        );
+        assert!(!has_install_marker(&root));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "requires a real Windows SDK in VIBEKIDBRIGHT_TEST_SDK"]
+    async fn existing_windows_sdk_is_ready_and_custom_paths_take_precedence() {
+        let root = PathBuf::from(std::env::var_os("VIBEKIDBRIGHT_TEST_SDK").unwrap());
+        let pair = crate::esp_idf::resolve_managed_idf_pair(&root).unwrap();
+        let report = windows_status(&root, Ok(pair.clone())).await;
+        assert_eq!(report["status"], "ready", "{report}");
+        assert_eq!(report["managed"], true);
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join(SENTINEL_FILE), "broken").unwrap();
+        let custom = windows_status(tmp.path(), Ok(pair)).await;
+        assert_eq!(custom["status"], "ready", "{custom}");
+        assert_eq!(custom["managed"], false);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "requires an unpacked disposable SDK copy in VIBEKIDBRIGHT_TEST_STAGING"]
+    async fn activate_and_repair_disposable_windows_sdk() {
+        let staging = PathBuf::from(std::env::var_os("VIBEKIDBRIGHT_TEST_STAGING").unwrap());
+        assert!(staging.ends_with("toolchain.installing") && !has_install_marker(&staging));
+        let root = staging.with_extension("");
+        assert!(!root.exists() && !root.with_extension("backup").exists());
+        activate_toolchain(&staging, &root).await.unwrap();
+        let pair = crate::esp_idf::resolve_managed_idf_pair(&root).unwrap();
+        let checked = windows_status(&root, Ok(pair.clone())).await;
+        assert_eq!(checked["status"], "ready", "{checked}");
+        let sdk = crate::windows_idf::Sdk::managed(&root).unwrap();
+        let cfg = sdk.venv.join("pyvenv.cfg");
+        let original = fs::read_to_string(&cfg).unwrap();
+        assert!(original.contains(&root.display().to_string()));
+        fs::write(
+            &cfg,
+            "home = Z:\\missing-idf-python\r\nversion = 3.11.2\r\n",
+        )
+        .unwrap();
+        let broken = windows_status(&root, Ok(pair.clone())).await;
+        assert_eq!(broken["status"], "needs_repair", "{broken}");
+        verify_and_mark(&root).await.unwrap();
+        let repaired = windows_status(&root, Ok(pair)).await;
+        assert_eq!(repaired["status"], "ready", "{repaired}");
+        fs::write(&cfg, original).unwrap();
     }
 }
 

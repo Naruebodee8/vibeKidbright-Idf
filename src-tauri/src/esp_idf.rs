@@ -236,7 +236,7 @@ fn detect_host_python() -> Result<String, String> {
     Err("Python was not found in PATH. Install Python 3 first.".to_string())
 }
 
-fn resolve_managed_idf_pair(toolchain_dir: &Path) -> Option<(PathBuf, PathBuf)> {
+pub(crate) fn resolve_managed_idf_pair(toolchain_dir: &Path) -> Option<(PathBuf, PathBuf)> {
     #[cfg(target_os = "macos")]
     if let Ok(sdk) = crate::macos_idf::paths(toolchain_dir, std::env::consts::ARCH) {
         if let Ok(pair) = canonical_idf_pair(&sdk.idf, &sdk.tools) { return Some(pair); }
@@ -264,6 +264,11 @@ fn resolve_managed_idf_pair(toolchain_dir: &Path) -> Option<(PathBuf, PathBuf)> 
                 }
             }
         }
+    }
+    // Single-archive installs made by older Windows releases.
+    #[cfg(windows)]
+    if let Ok(pair) = canonical_idf_pair(&toolchain_dir.join("esp-idf"), &toolchain_dir.join(".espressif")) {
+        return Some(pair);
     }
     None
 }
@@ -333,7 +338,7 @@ pub(crate) fn resolve_idf_paths(app_handle: &AppHandle) -> Result<(PathBuf, Path
 
 /// Find the Python binary and venv path inside the ESP-IDF virtual environment.
 /// Returns (python_binary_path, venv_directory_path).
-fn find_idf_python(tools_path: &Path) -> Result<(PathBuf, PathBuf), String> {
+pub(crate) fn find_idf_python(tools_path: &Path) -> Result<(PathBuf, PathBuf), String> {
     let python_env_dir = tools_path.join("python_env");
     if !python_env_dir.exists() {
         return Err(format!(
@@ -344,14 +349,14 @@ fn find_idf_python(tools_path: &Path) -> Result<(PathBuf, PathBuf), String> {
 
     // Look for any idf*_py*_env directory
     let entries = std::fs::read_dir(&python_env_dir)
-        .map_err(|e| format!("Cannot read python_env dir: {}", e))?;
+        .map_err(|e| format!("Cannot read Python environments at {}: {e}", python_env_dir.display()))?;
 
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         if name.starts_with("idf") && name.contains("_py") && name.ends_with("_env") {
             let venv_path = entry.path();
             for python_bin in venv_python_candidates(&venv_path) {
-                if python_bin.exists() {
+                if python_bin.is_file() {
                     return Ok((python_bin, venv_path));
                 }
             }
@@ -462,7 +467,7 @@ fn dir_has_executables(dir: &Path) -> bool {
 }
 
 /// Build a PATH string that includes ESP-IDF toolchain directories.
-fn build_idf_path(tools_path: &Path) -> OsString {
+pub(crate) fn build_idf_path(tools_path: &Path) -> OsString {
     let mut paths: Vec<PathBuf> = Vec::new();
 
     // 1. Scan .espressif/tools/ — handles ninja, cmake, compilers, idf-python
@@ -543,17 +548,40 @@ pub fn find_esp_rom_elf_dir(tools_path: &Path) -> Option<String> {
 
 #[tauri::command]
 pub async fn check_esp_idf(app_handle: AppHandle) -> Result<String, String> {
-    let (actual_idf_path, _tools) = resolve_idf_paths(&app_handle)?;
-    #[cfg(target_os = "macos")]
+    #[cfg(windows)]
     {
-        let sdk = crate::macos_idf::Sdk { idf: actual_idf_path.clone(), tools: _tools };
-        tokio::task::spawn_blocking(move || crate::macos_idf::validate(&sdk, &AtomicBool::new(false)))
-            .await.map_err(|error| error.to_string())??;
+        let report = crate::toolchain::check_toolchain(app_handle).await?;
+        if report["status"] != "ready" {
+            return Err(report["message"]
+                .as_str()
+                .unwrap_or("ESP-IDF is not installed. Open Setup / Repair ESP-IDF.")
+                .into());
+        }
+        return Ok(format!(
+            "Ready: ESP-IDF found at {}",
+            report["idf_path"].as_str().unwrap_or_default()
+        ));
     }
-    Ok(format!(
-        "Ready: ESP-IDF found at {}",
-        actual_idf_path.display()
-    ))
+    #[cfg(not(windows))]
+    {
+        let (actual_idf_path, _tools) = resolve_idf_paths(&app_handle)?;
+        #[cfg(target_os = "macos")]
+        {
+            let sdk = crate::macos_idf::Sdk {
+                idf: actual_idf_path.clone(),
+                tools: _tools,
+            };
+            tokio::task::spawn_blocking(move || {
+                crate::macos_idf::validate(&sdk, &AtomicBool::new(false))
+            })
+            .await
+            .map_err(|error| error.to_string())??;
+        }
+        Ok(format!(
+            "Ready: ESP-IDF found at {}",
+            actual_idf_path.display()
+        ))
+    }
 }
 
 // ── Custom Path Commands (called from Setup/Repair button) ──────────────────

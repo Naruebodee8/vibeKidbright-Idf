@@ -81,7 +81,8 @@ try{
     const calls=await page.evaluate(()=>window.__hotfixProbe.calls);
     if(calls.filter(n=>n==="download_toolchain").length!==1)throw new Error("Duplicate installation");
     if(await page.evaluate(()=>JSON.stringify(window.__hotfixProbe.installDirs))!==JSON.stringify(["D:/fixture/toolchain"]))throw new Error("Alternative SDK drive not sent to backend");
-    if(calls.lastIndexOf("check_esp_idf")<calls.indexOf("download_toolchain"))throw new Error("SDK status was not refreshed after activation");
+    if(calls.lastIndexOf("check_toolchain")<calls.indexOf("download_toolchain"))throw new Error("SDK status was not refreshed after activation");
+    if(calls.filter(n=>n==="check_toolchain").length!==2||calls.includes("check_esp_idf"))throw new Error("Duplicate SDK validation");
     if(calls.some(n=>n.includes("adb")))throw new Error("AI-board IPC invoked");
     if(errors.length||external.length)throw new Error(JSON.stringify({errors,external}));
     const report={version:JSON.parse(readFileSync("package.json","utf8")).version,compiled_ui:true,native_ipc_fixture:true,classic_only:true,legacy_board_preference_normalized:true,all_full_blocks_download:true,alternative_drive_selected:true,explicit_install_once:true,ready_without_reload:true,missed_progress_event_handled:true,sdk_status_refreshed:true,page_errors:errors,external_requests:external,live_provider:false,real_sdk_installed:false};

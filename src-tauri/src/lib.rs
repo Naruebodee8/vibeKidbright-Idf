@@ -14,6 +14,8 @@ mod pending_diff;
 mod toolchain;
 mod toolchain_download_progress;
 mod toolchain_storage;
+#[cfg(windows)]
+mod windows_idf;
 mod kb_store;   // SQLite vector store for RAG
 mod kb_embed;   // Local ONNX embedding (fastembed, offline)
 mod ai;         // Modular AI subsystem structure (refactoring roadmap)
@@ -46,8 +48,8 @@ pub fn run() {
                     let _ = kb_embed::init_local_embedder(None);
                 }
             });
-            // Auto-patch pyvenv.cfg every startup so Python paths match this machine
-            // Repairs stale absolute Python paths when the toolchain moves between machines.
+            // Windows checks only the active venv asynchronously in check_toolchain.
+            #[cfg(not(windows))]
             if let Ok(toolchain_dir) = toolchain::get_toolchain_dir(app.handle()) {
                 toolchain::auto_repair_on_startup(&toolchain_dir);
             }

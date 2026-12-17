@@ -75,7 +75,7 @@ export function ToolchainStoragePicker({ storage, disabled = false }: {
     </label>
     {storage.selected && <p className="break-all">{storage.selected}</p>}
     <p>{storage.checking ? "กำลังตรวจพื้นที่จัดเก็บ…" : storage.plan
-      ? "สำรองอย่างน้อย " + gib(storage.plan.required_bytes) + " GiB สำหรับ ZIP และแตกไฟล์ ตรวจขนาดจริงซ้ำก่อนแตกไฟล์" : "ต้องตรวจพื้นที่ก่อนเริ่มดาวน์โหลด"}</p>
+      ? "สำรองอย่างน้อย " + gib(storage.plan.required_bytes) + " GiB สำหรับดาวน์โหลดและติดตั้ง ESP-IDF" : "ต้องตรวจพื้นที่ก่อนเริ่มดาวน์โหลด"}</p>
     {(storage.error || storage.plan?.warning) && <p role="alert" className="text-amber-300 break-words">{storage.error || storage.plan?.warning}</p>}
     {storage.plan?.options.filter(o => o.error).map(o => <p key={o.install_dir} className="text-amber-300 break-all">{o.error}</p>)}
     <div className="flex gap-2">

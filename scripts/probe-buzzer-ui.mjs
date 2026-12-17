@@ -109,7 +109,7 @@ try {
   await page.goto(appOrigin);
   await page.getByRole('button',{name:'ใช้ Simulator ก่อน'}).click();
   assert.equal(await page.evaluate(()=>window.__simProbe.calls.some(c=>c.name==='download_toolchain')),false);
-  await page.getByLabel('Run project simulator').click();
+  await page.getByLabel('ตัวอย่างและเครื่องมือจำลอง').click();
   await page.waitForFunction(()=>window.__simProbe.events.some(e=>e.type==='READY'),{timeout:180000});
   await page.getByRole('button',{name:'Run Simulator',exact:true}).click();
   await page.waitForFunction(()=>window.__simProbe.events.some(e=>e.type==='OUTPUT'&&e.payload.displayNumber===25));
@@ -118,7 +118,7 @@ try {
   await page.evaluate(()=>{window.__simProbe.installed=true;window.__simProbe.events=[];});
   await page.keyboard.press('F5');
   await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(b=>b.textContent.includes('Build & Flash')&&!b.disabled));
-  await page.getByLabel('Run project simulator').click();
+  await page.getByLabel('ตัวอย่างและเครื่องมือจำลอง').click();
   const run=page.getByRole('button',{name:'Run Simulator',exact:true});
   await run.waitFor();
   await page.waitForFunction(()=>{const b=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Run Simulator');return b&&!b.disabled;},null,{timeout:180000});

@@ -84,16 +84,15 @@ fn read_esp_idf_config() -> serde_json::Value {
     config
 }
 
-fn write_esp_idf_config(config: &serde_json::Value) {
+fn write_esp_idf_config(config: &serde_json::Value) -> Result<(), String> {
     let path = esp_idf_config_path();
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        std::fs::create_dir_all(parent).map_err(|e| project_io_error(parent, e))?;
     }
-    let _ = std::fs::write(
-        &path,
-        serde_json::to_string_pretty(config).unwrap_or_default(),
-    );
+    let bytes = serde_json::to_vec_pretty(config).map_err(|e| e.to_string())?;
+    std::fs::write(&path, bytes).map_err(|e| project_io_error(&path, e))?;
     invalidate_idf_environment();
+    Ok(())
 }
 
 /// Check if the user has manually configured custom ESP-IDF paths in config
@@ -120,7 +119,7 @@ fn resolve_custom_config_paths() -> Option<(PathBuf, PathBuf)> {
             map.remove("custom_idf_path");
             map.remove("custom_tools_path");
         }
-        write_esp_idf_config(&stale);
+        if let Err(error) = write_esp_idf_config(&stale) { eprintln!("{error}"); }
         return None;
     }
 
@@ -295,6 +294,15 @@ pub(crate) fn resolve_idf_paths(app_handle: &AppHandle) -> Result<(PathBuf, Path
     if let Ok(toolchain_dir) = crate::toolchain::get_toolchain_dir(app_handle) {
         if let Some(paths) = resolve_managed_idf_pair(&toolchain_dir) {
             return Ok(paths);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    if let Some(idf) = std::env::var_os("IDF_PATH") {
+        let tools = std::env::var_os("IDF_TOOLS_PATH").map(PathBuf::from)
+            .or_else(|| directories::BaseDirs::new().map(|base| base.home_dir().join(".espressif")));
+        if let Some(tools) = tools {
+            if let Ok(pair) = canonical_idf_pair(Path::new(&idf), &tools) { return Ok(pair); }
         }
     }
 
@@ -597,6 +605,14 @@ pub async fn get_idf_custom_paths() -> Result<serde_json::Value, String> {
 
 #[tauri::command]
 pub async fn set_idf_custom_paths(idf_path: String, tools_path: String) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    {
+        if idf_path.is_empty() || tools_path.is_empty() {
+            return Err("เลือกทั้งโฟลเดอร์ ESP-IDF และ Tools เช่น ~/.espressif".into());
+        }
+        crate::macos_idf::check_path(Path::new(&idf_path), "ESP-IDF")?;
+        crate::macos_idf::check_path(Path::new(&tools_path), "ESP-IDF Tools")?;
+    }
     // Validate paths before saving
     let idf = PathBuf::from(&idf_path);
     let tools = PathBuf::from(&tools_path);
@@ -619,7 +635,7 @@ pub async fn set_idf_custom_paths(idf_path: String, tools_path: String) -> Resul
             serde_json::json!(tools_path),
         );
     }
-    write_esp_idf_config(&config);
+    write_esp_idf_config(&config)?;
     Ok(format!(
         "ESP-IDF paths saved: {} | {}",
         idf_path, tools_path
@@ -633,7 +649,7 @@ pub async fn clear_idf_custom_paths() -> Result<(), String> {
         map.remove("custom_idf_path");
         map.remove("custom_tools_path");
     }
-    write_esp_idf_config(&config);
+    write_esp_idf_config(&config)?;
     Ok(())
 }
 
@@ -897,10 +913,18 @@ pub struct FileEntry {
     pub children: Option<Vec<FileEntry>>,
 }
 
+fn project_io_error(path: &Path, error: std::io::Error) -> String {
+    if cfg!(target_os = "macos") && error.kind() == std::io::ErrorKind::PermissionDenied {
+        format!("เข้าถึง {} ไม่ได้ ({error}) อนุญาตโฟลเดอร์ให้ VibeKidbright IDE ใน System Settings > Privacy & Security > Files and Folders หรือย้ายโปรเจกต์ไปยัง ~/esp แล้วเปิดใหม่", path.display())
+    } else {
+        format!("{}: {error}", path.display())
+    }
+}
+
 #[tauri::command]
 pub async fn list_project_files(path: String) -> Result<Vec<FileEntry>, String> {
     let root = PathBuf::from(&path);
-    if !root.exists() {
+    if !root.try_exists().map_err(|e| project_io_error(&root, e))? {
         return Err(format!("Path does not exist: {}", path));
     }
 
@@ -909,8 +933,10 @@ pub async fn list_project_files(path: String) -> Result<Vec<FileEntry>, String> 
             return Ok(vec![]);
         }
         let mut entries = Vec::new();
-        if let Ok(read_entries) = std::fs::read_dir(dir) {
-            for entry in read_entries.flatten() {
+        {
+            let read_entries = std::fs::read_dir(dir).map_err(|e| project_io_error(dir, e))?;
+            for result in read_entries {
+                let entry = result.map_err(|e| project_io_error(dir, e))?;
                 let path = entry.path();
                 let name = path
                     .file_name()
@@ -960,12 +986,12 @@ pub async fn list_project_files(path: String) -> Result<Vec<FileEntry>, String> 
 
 #[tauri::command]
 pub async fn read_project_file(path: String) -> Result<String, String> {
-    std::fs::read_to_string(path).map_err(|e| format!("Failed to read file: {}", e))
+    std::fs::read_to_string(&path).map_err(|e| project_io_error(Path::new(&path), e))
 }
 
 #[tauri::command]
 pub async fn write_project_file(path: String, content: String) -> Result<(), String> {
-    std::fs::write(path, content).map_err(|e| format!("Failed to write file: {}", e))
+    std::fs::write(&path, content).map_err(|e| project_io_error(Path::new(&path), e))
 }
 
 #[tauri::command]
@@ -1012,13 +1038,8 @@ pub async fn rename_item(old_path: String, new_path: String) -> Result<(), Strin
 #[tauri::command]
 pub async fn validate_idf_project(path: String) -> Result<bool, String> {
     let root = PathBuf::from(&path);
-    if !root.exists() {
-        return Ok(false);
-    }
-
-    // Simple check: ROOT CMakeLists.txt must exist
-    let cmake_exists = root.join("CMakeLists.txt").exists();
-    Ok(cmake_exists)
+    let cmake = root.join("CMakeLists.txt");
+    cmake.try_exists().map_err(|e| project_io_error(&root, e))
 }
 
 /// Check if a project's `build/` directory has stale CMake cache that will cause
@@ -1185,9 +1206,19 @@ pub async fn run_shell_command(
     cwd: Option<String>,
 ) -> Result<CommandOutcome, String> {
     let (actual_idf_path, actual_tools_path) = resolve_idf_paths(&app_handle)?;
+    #[cfg(target_os = "macos")]
+    let (sdk, native) = {
+        let sdk = crate::macos_idf::Sdk { idf: actual_idf_path.clone(), tools: actual_tools_path.clone() };
+        if let Some(project) = cwd.as_deref().filter(|p| !p.is_empty() && *p != ".") {
+            crate::macos_idf::check_path(Path::new(project), "Project path")?;
+        }
+        let probe = sdk.clone();
+        let native = tokio::task::spawn_blocking(move || crate::macos_idf::environment(&probe, &AtomicBool::new(false)))
+            .await.map_err(|error| error.to_string())??;
+        (sdk, native)
+    };
+    #[cfg(not(target_os = "macos"))]
     let (python_bin, python_env_path) = find_idf_python(&actual_tools_path)?;
-    let path_env = build_idf_path(&actual_tools_path);
-    let idf_version = read_idf_version(&actual_idf_path);
 
     // ── Auto-clean stale build directory ────────────────────────────────
     // When a project is opened on a different machine or after a partial build,
@@ -1235,52 +1266,56 @@ pub async fn run_shell_command(
     }
 
     #[cfg(target_os = "macos")]
-    let native = {
-        let sdk = crate::macos_idf::Sdk { idf: actual_idf_path.clone(), tools: actual_tools_path.clone() };
-        if let Some(project) = &cwd { if !project.is_empty() && project != "." {
-            crate::macos_idf::check_path(Path::new(project), "Project path")?;
-        }}
-        tokio::task::spawn_blocking(move || crate::macos_idf::environment(&sdk, &AtomicBool::new(false)))
-            .await.map_err(|error| error.to_string())??
-    };
-
-    #[cfg(target_os = "macos")]
-    let python_bin = native.python.clone();
     let mut command = if cmd == "idf.py" {
-        let mut c = Command::new(&python_bin);
-        c.arg(actual_idf_path.join("tools/idf.py"));
-        c
+        let project = cwd.as_deref().filter(|p| !p.is_empty() && *p != ".")
+            .ok_or("เปิดโปรเจกต์ก่อนเรียก idf.py")?;
+        crate::macos_idf::build_command(&sdk, &native, Path::new(project), &command_args)?
     } else {
-        Command::new(&cmd)
+        let mut other = Command::new(&cmd);
+        other.args(&command_args).envs(&native.env).env_remove("PYTHONHOME").env_remove("PYTHONPATH")
+            .env("VIRTUAL_ENV", &native.env["IDF_PYTHON_ENV_PATH"]);
+        if let Some(dir) = cwd.as_deref().filter(|p| !p.is_empty()) { other.current_dir(dir); }
+        other
     };
 
-    if let Some(c_dir) = cwd {
-        if !c_dir.is_empty() && c_dir != "." {
-            command.current_dir(c_dir);
+    #[cfg(not(target_os = "macos"))]
+    let mut command = {
+        let path_env = build_idf_path(&actual_tools_path);
+        let idf_version = read_idf_version(&actual_idf_path);
+        let mut command = if cmd == "idf.py" {
+            let mut c = Command::new(&python_bin);
+            c.arg(actual_idf_path.join("tools/idf.py"));
+            c
+        } else {
+            Command::new(&cmd)
+        };
+
+        if let Some(c_dir) = cwd {
+            if !c_dir.is_empty() && c_dir != "." {
+                command.current_dir(c_dir);
+            }
         }
-    }
 
-    command
-        .args(&command_args)
-        .env("IDF_PATH", &actual_idf_path)
-        .env("IDF_TOOLS_PATH", &actual_tools_path)
-        .env("IDF_PYTHON_ENV_PATH", &python_env_path)
-        .env("ESP_IDF_VERSION", &idf_version)
-        .env("PATH", &path_env)
-        // Always set IDF_TARGET so cmake never has to guess from sdkconfig
-        .env("IDF_TARGET", "esp32")
-        // Force Python to use UTF-8 regardless of Windows system locale (cp874, cp932, etc.)
-        // This fixes kconfgen UnicodeDecodeError on non-English Windows machines.
-        .env("PYTHONUTF8", "1")
-        .env("PYTHONIOENCODING", "utf-8")
-        .env("PYTHONLEGACYWINDOWSSTDIO", "0");
+        command
+            .args(&command_args)
+            .env("IDF_PATH", &actual_idf_path)
+            .env("IDF_TOOLS_PATH", &actual_tools_path)
+            .env("IDF_PYTHON_ENV_PATH", &python_env_path)
+            .env("ESP_IDF_VERSION", &idf_version)
+            .env("PATH", &path_env)
+            // Always set IDF_TARGET so cmake never has to guess from sdkconfig
+            .env("IDF_TARGET", "esp32")
+            // Force Python to use UTF-8 regardless of Windows system locale (cp874, cp932, etc.)
+            // This fixes kconfgen UnicodeDecodeError on non-English Windows machines.
+            .env("PYTHONUTF8", "1")
+            .env("PYTHONIOENCODING", "utf-8")
+            .env("PYTHONLEGACYWINDOWSSTDIO", "0");
 
-    if let Some(rom_elf_dir) = find_esp_rom_elf_dir(&actual_tools_path) {
-        command.env("ESP_ROM_ELF_DIR", rom_elf_dir);
-    }
-
-    #[cfg(target_os = "macos")]
-    command.envs(&native.env).env_remove("PYTHONHOME").env_remove("PYTHONPATH");
+        if let Some(rom_elf_dir) = find_esp_rom_elf_dir(&actual_tools_path) {
+            command.env("ESP_ROM_ELF_DIR", rom_elf_dir);
+        }
+        command
+    };
 
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
 
@@ -1435,13 +1470,12 @@ fn stop_serial_monitor_internal() {
 
 #[tauri::command]
 pub async fn list_serial_ports() -> Result<Vec<String>, String> {
-    let ports = serialport::available_ports()
+    let ports: Vec<String> = serialport::available_ports()
         .map_err(|e| format!("Failed to list serial ports: {}", e))?
         .into_iter()
         .map(|p| p.port_name)
-        .filter(|name| !cfg!(target_os="macos") || mac_board_port(name))
         .collect();
-    Ok(ports)
+    Ok(if cfg!(target_os = "macos") { mac_ports(ports) } else { ports })
 }
 
 #[tauri::command]
@@ -1456,7 +1490,9 @@ pub async fn start_serial_monitor(
     let mut serial = serialport::new(&port, baud)
         .timeout(Duration::from_millis(100))
         .open()
-        .map_err(|e| format!("Failed to open serial port {}: {}", port, e))?;
+        .map_err(|e| if cfg!(target_os = "macos") {
+            format!("เปิด {port} ไม่สำเร็จ ({e}) ปิดโปรแกรมอื่นที่ใช้พอร์ตนี้ ถอดเสียบสาย USB ที่ส่งข้อมูลได้ แล้วกด Refresh Ports")
+        } else { format!("Failed to open serial port {}: {}", port, e) })?;
 
     let stop = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::channel::<String>();
@@ -1711,11 +1747,33 @@ pub(crate) fn save_native_idf_paths(sdk: &crate::macos_idf::Sdk) -> Result<(), S
     Ok(())
 }
 
+fn mac_ports(mut ports: Vec<String>) -> Vec<String> {
+    ports.retain(|name| mac_board_port(name));
+    ports.sort();
+    ports.dedup();
+    let callouts: std::collections::HashSet<String> = ports.iter()
+        .filter_map(|p| p.strip_prefix("/dev/cu.").map(str::to_owned)).collect();
+    ports.retain(|p| !p.strip_prefix("/dev/tty.").is_some_and(|s| callouts.contains(s)));
+    ports.sort_by_key(|p| {
+        let lower = p.to_ascii_lowercase();
+        let usb = ["usb", "wch", "slab", "cp210", "ch34"].iter().any(|s| lower.contains(s));
+        (!usb, !p.starts_with("/dev/cu."))
+    });
+    ports
+}
+
 fn mac_board_port(name: &str) -> bool {
     !name.contains("debug-console") && !name.contains("Bluetooth-Incoming-Port")
 }
 #[cfg(test)]
 mod mac_port_tests {
+    #[test]
+    fn prefers_usb_callout_and_retains_unpaired_tty() {
+        let names = ["/dev/tty.usbserial", "/dev/cu.custom", "/dev/cu.usbserial",
+            "/dev/cu.usbserial", "/dev/tty.other", "/dev/cu.debug-console"];
+        assert_eq!(super::mac_ports(names.map(String::from).to_vec()),
+            ["/dev/cu.usbserial", "/dev/cu.custom", "/dev/tty.other"]);
+    }
     #[test] fn excludes_system_debug_ports_but_keeps_usb_and_unknown_hardware_ports() {
         for name in ["/dev/cu.debug-console","/dev/tty.debug-console","/dev/cu.Bluetooth-Incoming-Port"] {assert!(!super::mac_board_port(name));}
         for name in ["/dev/cu.usbserial-110","/dev/cu.usbmodem101","/dev/cu.custom-board"] {assert!(super::mac_board_port(name));}

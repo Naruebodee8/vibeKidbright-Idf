@@ -88,7 +88,7 @@ try {
   await page.goto(appOrigin);
   await page.getByRole('button',{name:'ใช้ Simulator ก่อน'}).click();
   assert.equal(await page.evaluate(()=>window.__simProbe.calls.some(c=>c.name==='download_toolchain')),false);
-  await page.getByLabel('Run project simulator').click();
+  await page.getByLabel('ตัวอย่างและเครื่องมือจำลอง').click();
   await page.waitForFunction(()=>window.__simProbe.events.some(e=>e.type==='READY'),{timeout:180000});
   await page.getByRole('button',{name:'Run Simulator',exact:true}).click();
   await page.waitForFunction(()=>window.__simProbe.events.some(e=>e.type==='OUTPUT'&&e.payload.displayNumber===25));
@@ -102,7 +102,7 @@ try {
   const source=project ? fs.readFileSync(path.join(project,'simulation/main.sim.js'),'utf8').split('\n').slice(1).join('\n') : JSON.parse(fs.readFileSync('simulator-tests/fan-recipes.json','utf8')).usb.source;
   assert(source.includes('ports.usbsw_write('));assert(!source.includes('ports.output1_write('));
   await page.evaluate(source=>{window.__simProbe.companionSource=source;window.__simProbe.events=[];},source);
-  await page.getByLabel('Run project simulator').click();
+  await page.getByLabel('ตัวอย่างและเครื่องมือจำลอง').click();
   await page.waitForFunction(()=>{const b=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Run Simulator');return b&&!b.disabled;},null,{timeout:180000});
   const child=page.frames().find(frame=>frame.url().startsWith(unityOrigin));assert(child);
   await child.evaluate(()=>{

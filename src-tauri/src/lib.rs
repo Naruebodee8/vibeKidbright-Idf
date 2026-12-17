@@ -26,6 +26,7 @@ pub fn run() {
     use tauri::Manager;
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .on_window_event(simulator::window_event)
         .setup(|app| {
             app.manage(simulator::SimulatorState::default());
             app.manage(ai_chat::AiAbortState(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))));
@@ -56,6 +57,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            simulator::open_simulator_window,
+            simulator::take_simulator_launch,
             simulator::start_simulator_host,
             simulator::stop_simulator_host,
             simulator::export_simulator_source,

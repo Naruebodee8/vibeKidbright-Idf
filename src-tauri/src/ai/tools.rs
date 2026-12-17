@@ -337,7 +337,7 @@ pub(crate) async fn execute_tool(
         // ── esp_idf_info ───────────────────────────────────────────────────────
         "esp_idf_info" => {
             if let Some((idf_path, tools_path)) = resolve_idf_paths_for_ai(app_handle) {
-                let python = find_idf_python_bin(&tools_path)
+                let python = find_idf_python_bin(&idf_path, &tools_path)
                     .map(|p| p.to_string_lossy().to_string())
                     .unwrap_or_else(|| "not found".to_string());
                 json!({
@@ -362,7 +362,7 @@ pub(crate) async fn execute_tool(
             let Some((idf_path, tools_path)) = resolve_idf_paths_for_ai(app_handle) else {
                 return json!({ "error": "ESP-IDF paths are not resolved in this runtime." });
             };
-            let Some(python_bin) = find_idf_python_bin(&tools_path) else {
+            let Some(python_bin) = find_idf_python_bin(&idf_path, &tools_path) else {
                 return json!({ "error": "ESP-IDF python environment not found." });
             };
             let idf_py = idf_path.join("tools/idf.py");
@@ -449,7 +449,7 @@ pub(crate) async fn execute_tool(
                         Err(error)=>return json!({"error":error.to_string()}),
                     }
                 }
-                if let Some(python_bin) = find_idf_python_bin(&tools_path) {
+                if let Some(python_bin) = find_idf_python_bin(&idf_path, &tools_path) {
                     if let Some(rel) = command.trim_start().strip_prefix("idf.py") {
                         let tail = rel.trim();
                         let idf_py = idf_path.join("tools/idf.py");

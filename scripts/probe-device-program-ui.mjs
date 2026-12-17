@@ -89,7 +89,7 @@ try {
   await page.goto(appOrigin);
   await page.getByRole('button',{name:'ใช้ Simulator ก่อน'}).click();
   assert.equal(await page.evaluate(()=>window.__simProbe.calls.some(c=>c.name==='download_toolchain')),false);
-  await page.getByLabel('Run project simulator').click();
+  await page.getByLabel('ตัวอย่างและเครื่องมือจำลอง').click();
   await page.waitForFunction(()=>window.__simProbe.events.some(e=>e.type==='READY'),{timeout:180000});
   await page.getByRole('button',{name:'Run Simulator',exact:true}).click();
   await page.waitForFunction(()=>window.__simProbe.events.some(e=>e.type==='OUTPUT'&&e.payload.displayNumber===25));
@@ -111,7 +111,7 @@ try {
   const artifact=spawnSync(path.join(root,'src-tauri/target/debug/examples/generate-device-program.exe'),[],{input:JSON.stringify({program}),encoding:'utf8',windowsHide:true,maxBuffer:1024*1024});assert.equal(artifact.status,0,artifact.stderr);
   const bundle=JSON.parse(artifact.stdout);assert(bundle.firmware.includes('kb_hw_read(0)'));
   await page.evaluate(source=>{window.__simProbe.companionSource=source;window.__simProbe.events=[];},bundle.source);
-  await page.getByLabel('Run project simulator').click();
+  await page.getByLabel('ตัวอย่างและเครื่องมือจำลอง').click();
   await page.waitForFunction(()=>{const b=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Run Simulator');return b&&!b.disabled;},null,{timeout:180000});
   const child=page.frames().find(frame=>frame.url().startsWith(unityOrigin));assert(child);
   await child.evaluate(()=>{
@@ -139,7 +139,7 @@ try {
   assert.equal(external.length,0,JSON.stringify(external));assert.equal(pageErrors.length,0,JSON.stringify(pageErrors));
   // Test the user-facing examples through the actual Unity callback functions.
   // Physical sensor stimuli are fixtures; no direct IDE sensor override is added.
-  await page.getByLabel('Run project simulator').click();
+  await page.getByLabel('ตัวอย่างและเครื่องมือจำลอง').click();
   await page.waitForFunction(()=>{const b=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Run Simulator');return b&&!b.disabled;},null,{timeout:180000});
   const sensorFrame=page.frames().find(frame=>frame.url().startsWith(unityOrigin));assert(sensorFrame);
   await sensorFrame.evaluate(()=>{

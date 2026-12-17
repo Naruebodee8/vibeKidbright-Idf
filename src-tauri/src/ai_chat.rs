@@ -241,9 +241,9 @@ pub(crate) fn resolve_idf_paths_for_ai(app_handle: &AppHandle) -> Option<(PathBu
     crate::esp_idf::resolve_idf_paths(app_handle).ok()
 }
 
-pub(crate) fn find_idf_python_bin(tools_path: &Path) -> Option<PathBuf> {
+pub(crate) fn find_idf_python_bin(_idf_path: &Path, tools_path: &Path) -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
-    { return crate::macos_idf::find_python(tools_path).ok(); }
+    { return crate::macos_idf::find_python(&crate::macos_idf::Sdk { idf: _idf_path.into(), tools: tools_path.into() }).ok(); }
     let python_env_dir = tools_path.join("python_env");
     let entries = std::fs::read_dir(&python_env_dir).ok()?;
     for entry in entries.flatten() {

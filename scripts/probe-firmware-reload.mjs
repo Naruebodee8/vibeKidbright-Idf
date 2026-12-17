@@ -88,7 +88,7 @@ try {
   await page.goto(appOrigin);
   await page.getByRole('button',{name:'ใช้ Simulator ก่อน'}).click();
   assert.equal(await page.evaluate(()=>window.__simProbe.calls.some(c=>c.name==='download_toolchain')),false);
-  await page.getByLabel('Run project simulator').click();
+  await page.getByLabel('ตัวอย่างและเครื่องมือจำลอง').click();
   await page.waitForFunction(()=>window.__simProbe.events.some(e=>e.type==='READY'),{timeout:180000});
   await page.getByRole('button',{name:'Run Simulator',exact:true}).click();
   await page.waitForFunction(()=>window.__simProbe.events.some(e=>e.type==='OUTPUT'&&e.payload.displayNumber===25));
@@ -100,7 +100,7 @@ try {
   await page.getByText('main.c',{exact:true}).first().click();
   await page.locator('.monaco-editor .view-lines').first().waitFor();
   await page.evaluate(()=>window.__simProbe.pendingReview=true);
-  await page.getByLabel('Run project simulator').click();
+  await page.getByLabel('ตัวอย่างและเครื่องมือจำลอง').click();
   await page.getByRole('button',{name:'ตรวจ Diff main/main.c'}).waitFor();
   assert(await page.getByRole('button',{name:'Run Simulator',exact:true}).isDisabled());
   assert.equal(await page.evaluate(()=>window.__simProbe.calls.filter(c=>c.name==='accept_diff').length),0);

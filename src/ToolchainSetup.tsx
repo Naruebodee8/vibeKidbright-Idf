@@ -73,6 +73,7 @@ export default function ToolchainSetup({
     message: "Checking environment...",
   });
   const [errorMsg, setErrorMsg] = useState("");
+  const [isMac, setIsMac] = useState(status?.platform === "macos");
   const [customUrl, setCustomUrl] = useState(toolchainUrl ?? "");
   const [showUrlInput, setShowUrlInput] = useState(false);
   const [logs, setLogs] = useState<string[]>([]);
@@ -120,6 +121,7 @@ export default function ToolchainSetup({
 
   const showStatus = (report: ToolchainStatus) => {
     setCheckDone(true);
+    setIsMac(report.platform === "macos");
     setCanRepair(report.status === "needs_repair" && report.platform === "windows" && !!report.managed);
     setCountdown(autoInstall && report.status === "not_installed" ? 5 : null);
     if (report.status === "ready") {
@@ -161,7 +163,7 @@ export default function ToolchainSetup({
       const installDir = await storage.prepare();
       setLogs(prev => [...prev, "SDK destination: " + installDir]);
       await invoke("download_toolchain", {
-        url: customUrl.trim() || null,
+        url: isMac ? null : customUrl.trim() || null,
         installDir,
       });
       await checkToolchain(); // Also handles a missed progress event.
@@ -338,7 +340,7 @@ export default function ToolchainSetup({
                 color: "rgba(148,163,184,0.7)",
               }}>
                 ใช้สำหรับ Build/Flash บอร์ด · Simulator ทดลองได้โดยยังไม่ติดตั้ง
-                {!isDownloading && <p>ดาวน์โหลดประมาณ 2.3 GB และต้องมีพื้นที่เพิ่มสำหรับแตกไฟล์</p>}
+                {!isDownloading && <p>{isMac ? "ใช้ xcode-select --install และติดตั้ง Python 3.12 ที่ตรงกับ CPU ก่อนติดตั้ง ESP-IDF" : "ดาวน์โหลดประมาณ 2.3 GB และต้องมีพื้นที่เพิ่มสำหรับแตกไฟล์"}</p>}
               </div>
             )}
 
@@ -546,7 +548,7 @@ export default function ToolchainSetup({
             <span style={{ fontSize: "16px", flexShrink: 0 }}>🔒</span>
             <p style={{ fontSize: "12px", color: "rgba(148,163,184,0.7)", margin: 0, lineHeight: 1.5 }}>
               การติดตั้ง Toolchain เป็น<strong style={{ color: "#93c5fd" }}> ขั้นตอนสำหรับลงบอร์ด</strong> ส่วน Simulator ทดลองได้ก่อน
-              กรุณารอจนกว่าการติดตั้งจะเสร็จสมบูรณ์ (ดาวน์โหลดประมาณ 2.3 GB และมีขั้นตอนแตกไฟล์ต่อ)
+              {isMac ? " บน Mac ให้ติดตั้ง Xcode Command Line Tools และ Python 3.12 ก่อน" : " กรุณารอจนกว่าการติดตั้งจะเสร็จสมบูรณ์ (ดาวน์โหลดประมาณ 2.3 GB และมีขั้นตอนแตกไฟล์ต่อ)"}
             </p>
           </div>
         )}
@@ -625,7 +627,7 @@ export default function ToolchainSetup({
         )}
 
         {/* Custom URL input (collapsed by default, only show before download) */}
-        {!isDownloading && !isReady && (
+        {!isMac && !isDownloading && !isReady && (
           <div style={{ marginBottom: "20px" }}>
             <button
               onClick={() => setShowUrlInput((v) => !v)}
@@ -830,7 +832,7 @@ export default function ToolchainSetup({
         {/* Download info note */}
         {!isDownloading && !isReady && (
           <p style={{ textAlign: "center", marginTop: "16px", fontSize: "12px", color: "#334155" }}>
-            Download size: ~1 GB · Extracted to AppData · One-time only
+            {isMac ? "macOS · ESP-IDF v5.5.4 · เลือกพาธที่ไม่มีช่องว่าง" : "ดาวน์โหลดและติดตั้งในตำแหน่งที่เลือก"}
           </p>
         )}
 

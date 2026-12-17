@@ -130,7 +130,7 @@ try {
       const api=fixture.mode==='analog'?'kb_specio':'ports';
       const source='while(1){matrix.show_number('+[1,2,3,4].map(n=>api+'.input'+n+'_read()').join('+')+');vTaskDelay(100);}';
       await page.evaluate(source=>{window.__simProbe.companionSource=source;},source);
-      await page.getByLabel('Run project simulator').click();
+      await page.getByLabel('ตัวอย่างและเครื่องมือจำลอง').click();
       await page.waitForFunction(()=>window.__simProbe.events.some(e=>e.type==='READY'),null,{timeout:180000});
       const child=page.frames().find(frame=>frame.url().startsWith(unityOrigin));assert(child);
       await child.evaluate(()=>{

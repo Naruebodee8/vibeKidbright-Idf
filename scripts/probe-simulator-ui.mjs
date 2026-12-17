@@ -116,7 +116,7 @@ try {
   await page.goto(appOrigin);
   await page.getByRole('button',{name:'ใช้ Simulator ก่อน'}).click();
   assert.equal(await page.evaluate(()=>window.__simProbe.calls.some(c=>c.name==='download_toolchain')),false);
-  await page.getByLabel('Run project simulator').click();
+  await page.getByLabel('ตัวอย่างและเครื่องมือจำลอง').click();
   await page.waitForFunction(()=>window.__simProbe.events.some(e=>e.type==='READY'),{timeout:180000});
   await page.getByRole('button',{name:'Run Simulator',exact:true}).click();
   await page.waitForFunction(()=>window.__simProbe.events.some(e=>e.type==='OUTPUT'&&e.payload.displayNumber===25));
@@ -126,7 +126,7 @@ try {
   await page.keyboard.press('F5');
   await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(b=>b.textContent.includes('Build & Flash')&&!b.disabled));
   await page.evaluate(()=>window.__simProbe.pendingReview=true);
-  await page.getByLabel('Run project simulator').click();
+  await page.getByLabel('ตัวอย่างและเครื่องมือจำลอง').click();
   await page.getByRole('button',{name:'ตรวจ Diff main/main.c'}).waitFor();
   assert(await page.getByRole('button',{name:'Run Simulator',exact:true}).isDisabled());
   assert.equal(await page.evaluate(()=>window.__simProbe.calls.filter(c=>c.name==='accept_diff').length),0);
@@ -134,7 +134,7 @@ try {
   await page.getByTitle('Accept AI proposed changes').click();
   await page.waitForFunction(()=>!window.__simProbe.pendingReview);
   assert.equal(await page.evaluate(()=>window.__simProbe.calls.filter(c=>c.name==='accept_diff').length),1);
-  await page.getByLabel('Run project simulator').click();
+  await page.getByLabel('ตัวอย่างและเครื่องมือจำลอง').click();
   await page.waitForFunction(()=>{const b=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Run Simulator');return b&&!b.disabled;},null,{timeout:180000});
   await page.getByLabel('Close Simulator').click();
   await page.getByText('main.c',{exact:true}).last().click();
@@ -153,7 +153,7 @@ try {
   const original=await page.evaluate(()=>window.__simProbe.calls.find(c=>c.name==='run_shell_command').args);
   assert.deepEqual(original,{cmd:'idf.py',args:['build','flash','-p','COM_GUI_FIXTURE'],cwd:'/fixture/project'});
   const before=await page.evaluate(()=>window.__simProbe.calls.filter(c=>c.name==='run_shell_command').length);
-  await page.getByLabel('Run project simulator').click();
+  await page.getByLabel('ตัวอย่างและเครื่องมือจำลอง').click();
   await page.waitForFunction(()=>window.__simProbe.events.some(e=>e.type==='READY'),{timeout:180000});
   const child=page.frames().find(frame=>frame.url().startsWith(unityOrigin));
   assert(child);assert.equal(await child.evaluate(()=>typeof window.__TAURI_INTERNALS__),'undefined','The Unity frame must not receive the IDE IPC fixture.');

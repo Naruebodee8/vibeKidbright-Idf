@@ -115,3 +115,16 @@ describe("Windows SDK status shared by setup and Build/Flash", () => {
     expect(screen.queryByRole("button", { name: "Repair Python Paths" })).not.toBeInTheDocument();
   });
 });
+
+describe("macOS native SDK setup", () => {
+  it("shows native prerequisites instead of Windows archives and repair actions", async () => {
+    fixture.check.mockResolvedValue({ status: "not_installed", platform: "macos", version: null, path: "/fixture/.vibekidbright" });
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "ใช้ Simulator ก่อน" }));
+    fireEvent.click(screen.getByRole("button", { name: /Setup \/ Repair ESP-IDF/ }));
+    expect(await screen.findByText(/xcode-select --install/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "ติดตั้ง ESP-IDF สำหรับ Mac" })).toBeInTheDocument();
+    expect(screen.queryByText("frameworks.zip")).toBeNull();
+    expect(screen.queryByText("Repair Python Paths")).toBeNull();
+  });
+});

@@ -1,6 +1,7 @@
 //! Read-only loopback host and IDE-only native export dialog.
 //! The simulator iframe never receives Tauri capabilities or filesystem access.
 use serde::Serialize;
+use tauri::{Emitter, Manager};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{
@@ -30,7 +31,90 @@ impl Drop for Host {
     }
 }
 #[derive(Default)]
-pub struct SimulatorState(Mutex<Option<Host>>);
+pub struct SimulatorState {
+    editor: Mutex<Option<Host>>,
+    player: Mutex<Option<Host>>,
+    pending: Mutex<Option<Result<crate::simulation_project::ProjectSimulation, String>>>,
+}
+
+impl SimulatorState {
+    fn host(&self, label: &str) -> Result<&Mutex<Option<Host>>, String> {
+        match label {
+            "main" => Ok(&self.editor),
+            "simulator" => Ok(&self.player),
+            _ => Err("Simulator host unavailable".into()),
+        }
+    }
+}
+
+// Keep the program out of the URL and the untrusted Unity frame. The shell
+// listens before taking the latest request, so creation cannot lose an event.
+#[tauri::command]
+pub async fn open_simulator_window(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, SimulatorState>,
+    project_dir: String,
+    save_failed: bool,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Only the IDE can launch a project".into());
+    }
+    let program = if save_failed {
+        Err("บันทึกไฟล์ไม่สำเร็จ กรุณาตรวจสิทธิ์เขียนไฟล์".into())
+    } else {
+        crate::simulation_project::load_project_simulation(window.clone(), project_dir)
+    };
+    *state.pending.lock().map_err(|_| "Simulator unavailable")? = Some(program);
+    if let Some(player) = window.get_webview_window("simulator") {
+        player.unminimize().map_err(|e| e.to_string())?;
+        player.set_focus().map_err(|e| e.to_string())?;
+        window.emit_to("simulator", "simulator-run", ()).map_err(|e| e.to_string())?;
+    } else {
+        tauri::WebviewWindowBuilder::new(
+            window.app_handle(), "simulator", tauri::WebviewUrl::App("index.html".into()),
+        )
+        .title("KidBright Unity Simulator")
+        .inner_size(1152.0, 648.0)
+        .resizable(true)
+        .center()
+        .build()
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn take_simulator_launch(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, SimulatorState>,
+) -> Result<Option<crate::simulation_project::ProjectSimulation>, String> {
+    if window.label() != "simulator" {
+        return Err("Only the simulator can receive a launch".into());
+    }
+    state.pending.lock().map_err(|_| "Simulator unavailable")?.take().transpose()
+}
+
+pub fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+    if !matches!(event, tauri::WindowEvent::Destroyed) {
+        return;
+    }
+    if window.label() == "main" {
+        if let Some(player) = window.get_webview_window("simulator") {
+            let _ = player.close();
+        }
+    } else if window.label() == "simulator" {
+        let state = window.state::<SimulatorState>();
+        if let Ok(mut host) = state.player.lock() {
+            host.take();
+        }
+        if let Ok(mut pending) = state.pending.lock() {
+            pending.take();
+        }
+        if let Some(main) = window.get_webview_window("main") {
+            let _ = main.set_focus();
+        }
+    }
+}
 
 fn validate_export_source(source: &str) -> Result<(), String> {
     if source.trim().is_empty() {
@@ -254,10 +338,7 @@ pub async fn start_simulator_host(
     session_id: String,
     parent_origin: String,
 ) -> Result<HostInfo, String> {
-    if window.label() != "main" {
-        return Err("Simulator host is restricted to the IDE window".into());
-    }
-    let mut current = state.0.lock().map_err(|_| "Simulator state unavailable")?;
+    let mut current = state.host(window.label())?.lock().map_err(|_| "Simulator state unavailable")?;
     let host = start_host(session_id, parent_origin)?;
     let info = host.info.clone();
     *current = Some(host);
@@ -270,10 +351,7 @@ pub async fn stop_simulator_host(
     state: tauri::State<'_, SimulatorState>,
     session_id: String,
 ) -> Result<(), String> {
-    if window.label() != "main" {
-        return Err("Simulator host is restricted to the IDE window".into());
-    }
-    let mut current = state.0.lock().map_err(|_| "Simulator state unavailable")?;
+    let mut current = state.host(window.label())?.lock().map_err(|_| "Simulator state unavailable")?;
     if current
         .as_ref()
         .is_some_and(|host| host.info.session_id == session_id)

@@ -57,11 +57,30 @@ async function editFirmware() {
   await waitFor(() => expect(screen.getByRole("button", { name: /Build & Flash/ })).not.toBeDisabled());
 }
 async function openSimulator() {
-  fireEvent.click(screen.getByLabelText("Run project simulator"));
+  fireEvent.click(screen.getByLabelText("ตัวอย่างและเครื่องมือจำลอง"));
   fireEvent.load(await screen.findByTitle("Unity KidBright board"));
   await waitFor(() => expect(screen.getByRole("button", { name: "Run Simulator" })).not.toBeDisabled());
 }
 describe("Simulator and existing Build/Flash integration", () => {
+  it("saves dirty files before launching the separate player without flashing", async () => {
+    await editFirmware();
+    fireEvent.click(screen.getByRole("button", { name: "Run Sim" }));
+    await waitFor(() => expect(fixture.calls.some(c => c.name === "open_simulator_window")).toBe(true));
+    const order = fixture.calls.map(c => c.name);
+    expect(order.indexOf("load_project_simulation")).toBeLessThan(order.indexOf("write_project_file"));
+    expect(order.indexOf("write_project_file")).toBeLessThan(order.indexOf("open_simulator_window"));
+    expect(fixture.calls.find(c => c.name === "open_simulator_window")?.args)
+      .toEqual({ projectDir: "/fixture/project", saveFailed: false });
+    expect(order).not.toContain("run_shell_command");
+    expect(screen.queryByRole("dialog", { name: "KidBright Simulator" })).toBeNull();
+  });
+  it("reports failed saves to the player instead of running a stale file from chat", async () => {
+    await editFirmware();
+    fixture.write = async () => { throw Error("disk full"); };
+    fireEvent.click(screen.getByRole("button", { name: "Chat Run Sim" }));
+    await waitFor(() => expect(fixture.calls.find(c => c.name === "open_simulator_window")?.args)
+      .toEqual({ projectDir: "/fixture/project", saveFailed: true }));
+  });
   it("waits for a dirty save and rejects repeated clicks before the original command", async () => {
     await editFirmware();
     let release!: () => void;

@@ -501,7 +501,7 @@ pub async fn get_toolchain_paths(app_handle: AppHandle) -> Result<serde_json::Va
     {
         let base = get_toolchain_dir(&app_handle)?;
         let sdk = native_sdk(&app_handle)?;
-        let python = crate::macos_idf::find_python(&sdk.tools).ok();
+        let python = crate::macos_idf::find_python(&sdk).ok();
         let report = check_native_toolchain(app_handle).await?;
         return Ok(
             serde_json::json!({"toolchain_dir":base,"idf_path":sdk.idf,"tools_path":sdk.tools,
@@ -860,7 +860,10 @@ pub async fn build_firmware_with_toolchain(
     if cfg!(any(target_os = "macos", windows)) {
         let mut args = vec!["build".to_string()];
         args.extend(extra_args.unwrap_or_default());
-        crate::esp_idf::run_shell_command(app_handle, "idf.py".into(), args, Some(project_dir)).await?;
+        let result = crate::esp_idf::run_shell_command(app_handle, "idf.py".into(), args, Some(project_dir)).await?;
+        if !result.success {
+            return Err(format!("idf.py failed (exit {:?}). ตรวจข้อความใน Terminal", result.code));
+        }
         return Ok(());
     }
     let toolchain_dir = get_toolchain_dir(&app_handle)?;
@@ -1927,12 +1930,14 @@ async fn check_native_toolchain(app: AppHandle) -> Result<serde_json::Value,Stri
     let sdk=native_sdk(&app)?;
     let installed=sdk.idf.exists() || sdk.tools.exists();
     let display=sdk.tools.clone();
+    let version = crate::macos_idf::sdk_series(&sdk.idf);
+    let idf_path = sdk.idf.clone();
     let validation=tokio::task::spawn_blocking(move || crate::macos_idf::validate(&sdk,&AtomicBool::new(false)))
         .await.map_err(|e|e.to_string())?;
     Ok(match validation {
-        Ok(_)=>serde_json::json!({"status":"ready","version":crate::macos_idf::VERSION,"path":display,"platform":"macos"}),
+        Ok(_)=>serde_json::json!({"status":"ready","version":version,"path":display,"idf_path":idf_path,"platform":"macos"}),
         Err(error)=>serde_json::json!({"status":if installed {"needs_repair"}else{"not_installed"},"version":null,"path":display,
-            "platform":"macos","message":format!("{error}\nUse Install board toolchain to create the native Mac environment. Requires Xcode Command Line Tools and native Python 3.10+ (3.12 recommended).")}),
+            "platform":"macos","message":if installed { format!("{error}\nตรวจ Manual Path หรือใช้ Auto Install เพื่อติดตั้งเครื่องมือของ Mac นี้") } else { String::new() }}),
     })
 }
 

@@ -726,7 +726,7 @@ function AiChat({ selectedBoard = "kidbright32", projectDir, onInjectCode, onApp
 
             <div className="px-3 py-2 flex items-center gap-2 text-xs" style={{ borderBottom: '1px solid var(--border-color)' }}>
                 <span className="flex-1">สร้างไฟล์ Simulator คู่กับเฟิร์มแวร์อัตโนมัติ</span>
-                <button onClick={onOpenSimulator} aria-label="Open simulator from chat" className="text-cyan-500">Run Sim</button>
+                <button onClick={onOpenSimulator} aria-label="Run Sim จาก Vibe Coder" className="shrink-0 rounded bg-teal-700 hover:bg-teal-800 px-2 py-1 font-semibold text-white">Run Sim</button>
             </div>
 
             {/* History Modal */}

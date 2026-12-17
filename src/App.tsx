@@ -435,6 +435,7 @@ function App({
     document.documentElement.setAttribute("data-theme", darkMode ? "dark" : "light");
   }, [darkMode]);
   const isSettingUpEspIdf = isInstallingToolchain;
+  const isMac = toolchain?.platform === "macos";
   const toolchainReady = toolchain?.status === "ready" && !isSettingUpEspIdf;
   const status = isSettingUpEspIdf ? "Setting up ESP-IDF..."
     : !toolchain ? "Checking ESP-IDF..."
@@ -680,7 +681,7 @@ function App({
         if (!ok) setProjectDir(".");
         else addLog(`Restored project: ${projectDir}`);
       })
-      .catch(() => setProjectDir("."));
+      .catch(err => { toast(String(err), "error"); setProjectDir("."); });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -704,6 +705,27 @@ function App({
   }, [openFiles]);
   // Keep ref in sync so the keyboard shortcut always calls the latest version
   useEffect(() => { saveAllFilesRef.current = saveAllFiles; }, [saveAllFiles]);
+
+  const launchingSim = useRef(false);
+  const runSim = async () => {
+    if (launchingSim.current) return;
+    launchingSim.current = true;
+    try {
+      // Do not save over an unreviewed AI proposal. Native launch reads the
+      // paired program again after saving, including firmware revision checks.
+      let saveFailed = false;
+      if (projectDir !== "." && openFilesRef.current.some(isFileDirty)) {
+        const valid = await invoke("load_project_simulation", { projectDir }).then(() => true, () => false);
+        if (valid) await saveAllFiles().catch(() => { saveFailed = true; });
+      }
+      await invoke("open_simulator_window", { projectDir, saveFailed });
+    } catch (error) {
+      addLog("Run Sim: " + String(error));
+      toast("เปิด Unity ไม่สำเร็จ กรุณาปิดหน้าต่างตัวจำลองแล้วกด Run Sim อีกครั้ง", "error");
+    } finally {
+      launchingSim.current = false;
+    }
+  };
 
   const handleSaveProjectAs = async () => {
     if (projectDir === ".") {
@@ -823,7 +845,10 @@ function App({
       setProjectFiles(files as FileEntry[]);
     } catch (err) {
       console.error("Failed to load project files:", err);
-      toast("Could not load the project file list.", "error");
+      if (dir !== projectDirRef.current) return;
+      setProjectFiles([]);
+      addLog(String(err));
+      toast(String(err), "error");
     }
   };
 
@@ -842,9 +867,13 @@ function App({
       });
       
       setSerialPorts(list);
+      if (reportError && isMac && list.length === 0) {
+        toast("ไม่พบพอร์ตบอร์ด ตรวจสาย USB ที่ส่งข้อมูลได้และไดรเวอร์ USB Serial แล้วกด Refresh Ports", "info");
+      }
     } catch (err) {
       if (reportError) {
         addLog(`❌ Failed to list serial ports: ${err}`);
+        if (isMac) toast("อ่านพอร์ตไม่ได้ ตรวจสาย USB และสิทธิ์อุปกรณ์ แล้วกด Refresh Ports", "error");
       }
     } finally {
       serialPortRefreshInFlightRef.current = false;
@@ -1019,6 +1048,7 @@ function App({
       }
     } catch (err) {
       addLog(`Error opening project: ${err}`);
+      if (!String(err).includes("No directory selected")) toast(String(err), "error");
     }
   };
 
@@ -1040,7 +1070,7 @@ function App({
 
     setIsSettingUpEspIdf(true);
     setSetupModalError("");
-    setSetupProgress(installDir ? "Connecting to GitHub Release..." : "Repairing Python paths...");
+    setSetupProgress(isMac ? "กำลังเตรียม ESP-IDF สำหรับ Mac…" : installDir ? "Connecting to GitHub Release..." : "Repairing Python paths...");
     let unlisten: (() => void) | undefined;
     let result: string | undefined;
     try {
@@ -1117,6 +1147,7 @@ function App({
         setIsSerialConnected(true);
       } catch (err) {
         addLog(`❌ Failed to start serial monitor: ${err}`);
+        if (isMac) toast(String(err), "error");
       }
     }
   };
@@ -1333,6 +1364,10 @@ function App({
       return;
     }
 
+    if (isMac && !selectedSerialPort) {
+      toast("เสียบบอร์ดแล้วกด Refresh Ports และเลือกพอร์ต /dev/cu.* ก่อน Build & Flash", "info");
+      return;
+    }
     buildInProgressRef.current = true;
     try {
       setBuildStep(0);
@@ -1349,7 +1384,7 @@ function App({
             try {
               await invoke("stop_serial_monitor");
               setIsSerialConnected(false);
-              addLog("🔌 Serial monitor disconnected automatically to free the COM port for flashing.");
+              addLog("🔌 Serial monitor disconnected automatically to free the serial port for flashing.");
               await new Promise((r) => setTimeout(r, 500));
             } catch (err) {
               addLog(`⚠️ Could not stop serial monitor before flashing: ${err}`);
@@ -1357,7 +1392,7 @@ function App({
           }
 
 
-          // 🛠 ใช้ Wrapper เพื่อให้มันโหลด export.bat ก่อนสั่ง idf.py เสมอ
+          // Pass the selected device as one argument, including /dev/cu.* on macOS.
           const flashArgs = ["build", "flash"];
           if (selectedSerialPort) {
             flashArgs.push("-p", selectedSerialPort);
@@ -1522,9 +1557,10 @@ function App({
           </div>
 
           <div className="p-2 text-sm font-medium mt-4" style={{ color: 'var(--text-muted)' }}>TOOLS</div>
-          <button onClick={() => setShowSimulator(true)} aria-label="Run project simulator"
-            className="w-full text-left p-2 rounded text-cyan-500 hover:bg-[var(--bg-hover)]">
-            ▶ Run Simulator
+          <button onClick={runSim} className="w-full rounded-lg bg-teal-700 hover:bg-teal-800 text-white font-semibold p-2" aria-label="Run Sim">▶ Run Sim</button>
+          <button onClick={() => setShowSimulator(true)} aria-label="ตัวอย่างและเครื่องมือจำลอง"
+            className="w-full text-left p-2 rounded text-sm text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]">
+            ตัวอย่างและเครื่องมือจำลอง
           </button>
           <SetupRepairButton
             isInstalling={isSettingUpEspIdf}
@@ -2052,7 +2088,7 @@ function App({
             onInjectCode={(newCode) => updateActiveFileContent(newCode)}
             onApplyToFile={handleApplyToFile}
             sendApiRef={aiChatSendRef}
-            onOpenSimulator={() => setShowSimulator(true)}
+            onOpenSimulator={runSim}
           />
         </div>
       )}
@@ -2233,10 +2269,10 @@ function App({
             <div className="bg-neutral-900/60 border border-neutral-700 rounded-lg p-4 mb-5">
               <div className="flex items-center gap-2 mb-2">
                 <span className="text-red-400 text-sm font-bold">⬇ Auto Install</span>
-                <span className="text-[10px] text-neutral-500 bg-neutral-700 px-1.5 py-0.5 rounded">GitHub Release (~2.28 GB)</span>
+                <span className="text-[10px] text-neutral-500 bg-neutral-700 px-1.5 py-0.5 rounded">{isMac ? "macOS · ESP-IDF v5.5.4" : "GitHub Release (~2.28 GB)"}</span>
               </div>
               <p className="text-[11px] text-neutral-500 mb-3">
-                ดาวน์โหลด <code className="text-neutral-400">frameworks.zip</code> + <code className="text-neutral-400">tools.zip</code> จาก GitHub Release แล้วแตกไฟล์ลงตำแหน่งที่เลือก (ครั้งเดียว)
+                {isMac ? "ติดตั้ง Xcode Command Line Tools ด้วย xcode-select --install และ Python 3.12 ที่ตรงกับ CPU ก่อน เลือกตำแหน่ง SDK และโปรเจกต์ที่ไม่มีช่องว่าง เช่น ~/esp" : <>ดาวน์โหลด <code className="text-neutral-400">frameworks.zip</code> + <code className="text-neutral-400">tools.zip</code> จาก GitHub Release แล้วแตกไฟล์ลงตำแหน่งที่เลือก (ครั้งเดียว)</>}
               </p>
               <ToolchainStoragePicker storage={storage} disabled={isSettingUpEspIdf} />
               <button
@@ -2250,7 +2286,7 @@ function App({
                 disabled={isSettingUpEspIdf || !storage.ready}
                 className="w-full py-2 bg-red-600 hover:bg-red-500 text-sm font-bold text-white rounded-lg transition-all active:scale-95 shadow-lg shadow-red-500/20"
               >
-                {isSettingUpEspIdf ? "⏳ Downloading from GitHub..." : "⬇️ Start Auto Install (GitHub)"}
+                {isMac ? (isSettingUpEspIdf ? "กำลังติดตั้ง…" : "ติดตั้ง ESP-IDF สำหรับ Mac") : isSettingUpEspIdf ? "⏳ Downloading from GitHub..." : "⬇️ Start Auto Install (GitHub)"}
               </button>
             </div>
 

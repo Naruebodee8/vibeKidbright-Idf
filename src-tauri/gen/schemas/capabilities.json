@@ -1,1 +1,1 @@
-{"default":{"identifier":"default","description":"Capability for the main window","local":true,"windows":["main"],"permissions":["core:default","opener:default"]}}
+{"default":{"identifier":"default","description":"Capability for the main window","local":true,"windows":["main"],"permissions":["core:default","opener:default"]},"simulator":{"identifier":"simulator","description":"Local simulator shell only, never the loopback Unity frame","local":true,"windows":["simulator"],"permissions":["core:event:allow-listen","core:event:allow-unlisten","core:window:allow-close"]}}

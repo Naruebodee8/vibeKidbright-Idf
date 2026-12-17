@@ -109,15 +109,40 @@ pub fn run(mut cmd: Command, label: &str, cancel: &AtomicBool, timeout: Duration
     })
 }
 
-pub fn find_python(tools: &Path) -> Result<PathBuf, String> {
+// A manual ~/.espressif may contain multiple ESP-IDF and Python versions.
+pub fn sdk_series(idf: &Path) -> Option<String> {
+    if let Ok(text) = std::fs::read_to_string(idf.join("version.txt")) {
+        let mut parts = text.trim().trim_start_matches('v').split('.');
+        if let (Some(major), Some(minor)) = (parts.next(), parts.next()) {
+            if major.parse::<u32>().is_ok() && minor.parse::<u32>().is_ok() {
+                return Some(format!("{major}.{minor}"));
+            }
+        }
+    }
+    let cmake = std::fs::read_to_string(idf.join("tools/cmake/version.cmake")).ok()?;
+    let part = |key: &str| -> Option<u32> {
+        let value = cmake.split_once(key)?.1.trim_start().trim_start_matches('"');
+        value.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+    };
+    Some(format!("{}.{}", part("IDF_VERSION_MAJOR")?, part("IDF_VERSION_MINOR")?))
+}
+
+pub fn find_python(sdk: &Sdk) -> Result<PathBuf, String> {
+    let tools = &sdk.tools;
+    let prefix = sdk_series(&sdk.idf).map(|v| format!("idf{v}_py")).unwrap_or_else(|| "idf".into());
     let root = tools.join("python_env");
     let mut envs: Vec<_> = std::fs::read_dir(&root).map_err(|_| format!("Native macOS ESP-IDF Python environment is missing at {}. Use Setup / Repair ESP-IDF to install the Mac tools; a Windows Scripts/python.exe environment cannot run on macOS.",root.display()))?
         .flatten().map(|entry| entry.path()).filter(|path| path.file_name().is_some_and(|name| {
-            let name = name.to_string_lossy(); name.starts_with("idf") && name.contains("_py") && name.ends_with("_env")
+            let name = name.to_string_lossy(); name.starts_with(&prefix) && name.contains("_py") && name.ends_with("_env")
         })).collect();
-    envs.sort(); envs.reverse();
+    envs.sort_by_cached_key(|p| {
+        let name = p.file_name().unwrap_or_default().to_string_lossy();
+        name.split_once("_py").and_then(|(_, v)| v.split('_').next())
+            .unwrap_or_default().split('.').filter_map(|n| n.parse::<u32>().ok()).collect::<Vec<_>>()
+    });
+    envs.reverse();
     for env in envs { for name in ["python", "python3"] { let python=env.join("bin").join(name); if python.is_file() {return Ok(python);} } }
-    Err(format!("No runnable macOS Python environment in {} (expected idf*_py*_env/bin/python). Reinstall with Setup / Repair ESP-IDF; do not copy a Windows virtualenv.",root.display()))
+    Err(format!("No runnable macOS Python environment in {} (expected {prefix}*_env/bin/python). Reinstall with Setup / Repair ESP-IDF; do not copy a Windows virtualenv.",root.display()))
 }
 
 pub fn parse_export(text: &str, inherited_path: &str) -> Result<Environment, String> {
@@ -134,16 +159,26 @@ pub fn parse_export(text: &str, inherited_path: &str) -> Result<Environment, Str
 }
 pub fn environment(sdk: &Sdk, cancel: &AtomicBool) -> Result<Ready, String> {
     check_path(&sdk.idf,"ESP-IDF path")?; check_path(&sdk.tools,"ESP-IDF tools path")?;
-    let python=find_python(&sdk.tools)?;
+    let python=find_python(sdk)?;
     let mut env=base_env(sdk);
     let venv=python.parent().and_then(Path::parent).ok_or("Invalid Python venv path")?;
     env.insert("IDF_PYTHON_ENV_PATH".into(),venv.to_string_lossy().into_owned());
+    let actual = run(command(&python, &["-c", "import platform; print(platform.machine())"], &env),
+        "ตรวจ Python ของ ESP-IDF", cancel, Duration::from_secs(10), &|_| {})?;
+    let expected = host_arch(std::env::consts::ARCH)?;
+    if host_arch(actual.trim()).ok() != Some(expected) {
+        return Err(format!("Python {} เป็น {} ต้องใช้ {expected} ให้ติดตั้ง Python ที่ตรงกับเครื่องแล้วเลือก Setup / Repair ESP-IDF", python.display(), actual.trim()));
+    }
     let tools_py=sdk.idf.join("tools/idf_tools.py");
     let args=[tools_py.to_str().ok_or("Invalid tools path")?,"export","--format","key-value"];
     let output=run(command(&python,&args,&env),"Export ESP-IDF environment",cancel,Duration::from_secs(30),&|_| {})?;
     env.extend(parse_export(&output,&env["PATH"])?);
     // Never accept an exporter pointing at another machine's Python environment.
     env.insert("IDF_PYTHON_ENV_PATH".into(),venv.to_string_lossy().into_owned());
+    let bin = python.parent().ok_or("Missing Python bin directory")?;
+    let path = std::env::join_paths(std::iter::once(bin.to_owned()).chain(std::env::split_paths(&env["PATH"])))
+        .map_err(|e| format!("Invalid macOS tool PATH: {e}"))?;
+    env.insert("PATH".into(), path.to_string_lossy().into_owned());
     Ok(Ready {python,env})
 }
 pub fn validate(sdk: &Sdk, cancel: &AtomicBool) -> Result<Ready, String> {
@@ -285,17 +320,33 @@ mod tests {
     }
     #[test] fn windows_venv_and_old_ready_marker_do_not_make_mac_sdk_ready() {
         let tmp=tempfile::tempdir().unwrap();
+        let sdk=Sdk{idf:tmp.path().join("idf"),tools:tmp.path().into()};
         std::fs::write(tmp.path().join(".toolchain_ready"),"old").unwrap();
         let env=tmp.path().join("python_env/idf5.5_py3.11_env");std::fs::create_dir_all(env.join("Scripts")).unwrap();
         std::fs::write(env.join("Scripts/python.exe"),b"MZ").unwrap();
-        assert!(find_python(tmp.path()).unwrap_err().contains("macOS"));
+        assert!(find_python(&sdk).unwrap_err().contains("macOS"));
         std::fs::create_dir_all(env.join("bin")).unwrap();
         std::fs::write(env.join("bin/python3"),b"fixture").unwrap();
-        assert_eq!(find_python(tmp.path()).unwrap(),env.join("bin/python3"));
+        assert_eq!(find_python(&sdk).unwrap(),env.join("bin/python3"));
         // A file with the expected name is insufficient: readiness must execute it.
-        let sdk=Sdk{idf:tmp.path().join("idf"),tools:tmp.path().into()};
         assert!(validate(&sdk,&AtomicBool::new(false)).is_err());
     }
+    #[test]
+    fn manual_sdk_selects_matching_series_and_numeric_python_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sdk = Sdk { idf: tmp.path().join("idf"), tools: tmp.path().join("tools") };
+        std::fs::create_dir_all(sdk.idf.join("tools/cmake")).unwrap();
+        std::fs::write(sdk.idf.join("tools/cmake/version.cmake"), "set(IDF_VERSION_MAJOR 5)\nset(IDF_VERSION_MINOR 5)").unwrap();
+        for v in ["6.0_py3.12", "5.5_py3.9", "5.5_py3.12"] {
+            let dir = sdk.tools.join(format!("python_env/idf{v}_env/bin"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("python"), "test").unwrap();
+        }
+        assert!(find_python(&sdk).unwrap().ends_with("idf5.5_py3.12_env/bin/python"));
+        std::fs::write(sdk.idf.join("version.txt"), "v5.4.3").unwrap();
+        assert!(find_python(&sdk).unwrap_err().contains("idf5.4_py"));
+    }
+
     #[test] fn parses_official_export_without_shell_execution() {
         let text="WARNING: fixture\nPATH=/sdk/cmake/CMake.app/Contents/bin:/sdk/ninja:$PATH\nESP_ROM_ELF_DIR=/sdk/rom\nAPI_KEY=must-not-be-imported\nIDF_PYTHON_ENV_PATH=/sdk/env";
         let env=parse_export(text,"/usr/bin:/bin").unwrap();

@@ -8,6 +8,9 @@ import CssWorker from "monaco-editor/language/css/css.worker?worker";
 import HtmlWorker from "monaco-editor/language/html/html.worker?worker";
 import TypeScriptWorker from "monaco-editor/language/typescript/ts.worker?worker";
 import App from "./App";
+import { ensureRandomUUID } from "./webviewCrypto";
+import SimulatorWindow from "./SimulatorWindow";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 
 // Workers must load from bundled files under the app's existing CSP. Monaco's
 // default data-URL bootstrap cannot resolve its relative ESM imports here.
@@ -25,8 +28,10 @@ import "./index.css";
 // Configure @monaco-editor/react to use local bundled monaco instance
 // instead of trying to fetch from external CDN (jsdelivr), which gets blocked by CSP
 loader.config({ monaco });
+ensureRandomUUID(crypto);
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
+  "__TAURI_INTERNALS__" in window && getCurrentWindow().label === "simulator" ? <SimulatorWindow /> :
   <React.StrictMode>
     <App />
   </React.StrictMode>,

@@ -8,6 +8,7 @@
   if (!parentOrigin || !sessionId || parent === window) return;
   const version = 1;
   let ready = false, loaded = null, active = null, armed = null, unityRunning = false;
+  let playSequence = 0;
   const state = { out1: 0, out2: 0, usb: 0, matrix: Array(128).fill(0).join(','), displayNumber: null };
   let temperatureOverride = null;
   const buzzer = { playing: false, frequency: 0, volume: 50 };
@@ -213,6 +214,11 @@
     unityRunning = Number(value) === 1;
     if (unityRunning) stopSceneBootstrap();
     try {
+      // The standalone player stays in Unity's wiring scene until Play. Every
+      // play after a Unity stop owns a fresh interpreter and a new audio run.
+      if (unityRunning && !active && !armed && loaded && loaded.waitForPlay) {
+        armed = { id: sessionId + '-play-' + (++playSequence), revision: loaded.revision };
+      }
       if (unityRunning && armed && !active) start(armed.id);
       else if (unityRunning && !active) unity('ClickStop', '', '$[UIcontroller]');
       else if (!unityRunning && active) finish('stopped');
@@ -238,12 +244,17 @@
         if (active || armed) throw new Error('Stop before loading another program.');
         if (!msg.payload || msg.payload.scene !== 0) throw new Error('This prototype supports only the KidBright board scene.');
         core.validate(msg.payload.source, acorn, { requireOutput: msg.payload.projectCompanion === true });
-        loaded = { source: msg.payload.source, revision: String(msg.payload.sourceRevision || '') };
-        unity('SceneGame', 'SceneKV', '[SceneManagement]');
-        unity('SceneExc', '0', '$[UIcontroller]');
+        const waitForPlay = msg.payload.waitForPlay === true;
+        // bootstrapScene has already selected the board. Re-selecting it on a
+        // project refresh can interrupt placement of a connected accessory.
+        if (!waitForPlay) {
+          unity('SceneGame', 'SceneKV', '[SceneManagement]');
+          unity('SceneExc', '0', '$[UIcontroller]');
+        }
+        loaded = { source: msg.payload.source, revision: String(msg.payload.sourceRevision || ''), waitForPlay };
         send('PROGRAM_LOADED', { sourceRevision: loaded.revision }, null, msg.requestId);
       } else if (msg.type === 'RUN') {
-        if (!loaded || active || armed || typeof msg.runId !== 'string' || !msg.runId || ended.has(msg.runId)) throw new Error('Load a program and use a new run ID after stopping.');
+        if (!loaded || loaded.waitForPlay || active || armed || typeof msg.runId !== 'string' || !msg.runId || ended.has(msg.runId)) throw new Error('Load a program and use a new run ID after stopping.');
         armed = { id: msg.runId, revision: loaded.revision, deadline: Date.now() + 15000 };
         send('RUN_ARMED', {}, msg.runId, msg.requestId);
         requestUnityStart(armed);
@@ -252,7 +263,11 @@
         if (msg.runId && (active || armed) && msg.runId !== (active || armed).id) throw new Error('Stop belongs to an earlier run.');
         finish('stopped'); send('ACK', {}, msg.runId, msg.requestId);
       }
-      else if (msg.type === 'RESET') { reset(); send('RESET_DONE', {}, null, msg.requestId); }
+      else if (msg.type === 'RESET') {
+        if (loaded && loaded.waitForPlay) loaded = null;
+        reset();
+        send('RESET_DONE', {}, null, msg.requestId);
+      }
       else if (msg.type === 'DISPOSE') { stopSceneBootstrap(); finish('stopped'); loaded = null; send('DISPOSED', {}, null, msg.requestId); }
       else throw new Error('Unsupported command.');
     } catch (error) {

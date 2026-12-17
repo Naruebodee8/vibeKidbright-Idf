@@ -610,3 +610,34 @@ test('missing malformed nonfinite and out-of-range analog values fail visibly an
     } finally {f.close();}
   }
 });
+
+test('Run Sim allows unbounded wiring time and a new interpreter on each Unity Play', async () => {
+  const f = runtimeFixture();
+  try {
+    await waitFor(() => f.events.some(e => e.type === 'READY'));
+    const load = { scene: 0, projectCompanion: true, waitForPlay: true, sourceRevision: 'paired',
+      source: 'while(1){ports.output2_write(button12.sw2_get());vTaskDelay(20);}' };
+    assert.equal(f.send('LOAD_PROGRAM', load).type, 'PROGRAM_LOADED');
+    f.advanceClock(240000);
+    assert.equal(f.send('RUN', {}, 'unexpected').type, 'ERROR');
+    assert(!f.calls.some(c => c[1] === 'ClickRun'));
+    assert(!f.events.some(e => ['RUN_STARTED','RUN_ENDED','OUTPUT'].includes(e.type)));
+    const ids = new Set();
+    for (const input of [1,0]) {
+      f.element('TextSwitch2').textContent = String(input);
+      f.context.Call_RunProgram(1);
+      const started = f.events.at(-1);
+      assert.equal(started.type,'RUN_STARTED');
+      assert.equal(started.payload.sourceRevision,'paired');
+      ids.add(started.runId);
+      await waitFor(() => f.events.some(e => e.runId === started.runId && e.type === 'OUTPUT' && e.payload.out2 === input));
+      f.context.Call_RunProgram(0);
+      assert.equal(f.events.at(-1).type,'RUN_ENDED');
+      assert.equal(f.events.at(-1).payload.reason,'stopped');
+    }
+    assert.equal(ids.size,2);
+    f.send('RESET');
+    f.context.Call_RunProgram(1);
+    assert.equal(f.events.filter(e => e.type === 'RUN_STARTED').length,2);
+  } finally { f.close(); }
+});

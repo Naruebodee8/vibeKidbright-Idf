@@ -34,6 +34,7 @@ export default function SimulatorWindow() {
     let host: Host | undefined;
     let bridge: SimulatorAdapter | undefined;
     let running: string | null = null;
+    let loadedRevision: string | null = null;
     let ready = false;
     let pending: Program | null = null;
     let timer: ReturnType<typeof setTimeout>;
@@ -45,6 +46,7 @@ export default function SimulatorWindow() {
       if (running) void bridge?.request("STOP", {}, running).catch(() => {});
       running = null;
       pending = null;
+      loadedRevision = null;
       ready = false;
       bridge?.close();
       bridge = undefined;
@@ -61,38 +63,40 @@ export default function SimulatorWindow() {
     function enqueue(work: () => Promise<void>) {
       queue = queue.then(() => disposed ? undefined : work()).catch(fail);
     }
-    async function start() {
+    async function prepare() {
       if (!pending || !ready || !bridge) return;
       const program = pending;
       pending = null;
       const adapter = bridge;
       const loaded = await adapter.request("LOAD_PROGRAM", {
-        source: program.source, sourceRevision: program.revision, projectCompanion: true, scene: 0,
+        source: program.source, sourceRevision: program.revision, projectCompanion: true, waitForPlay: true, scene: 0,
       });
       if (disposed || adapter !== bridge) return;
       if (loaded.type !== "PROGRAM_LOADED" || loaded.payload.sourceRevision !== program.revision)
         throw Error("Unity did not acknowledge the current program");
-      running = crypto.randomUUID();
-      sound.begin(running);
-      await adapter.request("RUN", {}, running);
+      // Unity owns the Play/Stop controls. Wiring time has no startup deadline.
+      loadedRevision = program.revision;
+      clearTimeout(timer);
+      setMessage("");
     }
     function event(e: SimulatorEvent) {
       if (disposed) return;
       if (e.type === "READY") {
         ready = true;
-        enqueue(start);
+        enqueue(prepare);
       } else if (e.type === "CLOSE_REQUESTED") {
         void player.close();
       } else if (e.type === "ERROR" && !e.requestId) {
         fail(e.payload.message);
+      } else if (e.type === "RUN_STARTED" && e.runId && loadedRevision && e.payload.sourceRevision === loadedRevision) {
+        running = e.runId;
+        sound.begin(running);
+      } else if (e.type === "RUN_ENDED" && e.payload.reason === "error" && e.payload.sourceRevision === loadedRevision) {
+        fail(e.payload.message);
       } else if (running && e.runId === running) {
-        if (e.type === "RUN_STARTED") {
-          clearTimeout(timer);
-          setMessage("");
-        } else if (e.type === "RUN_ENDED") {
+        if (e.type === "RUN_ENDED") {
           sound.stop();
           running = null;
-          if (e.payload.reason === "error") fail(e.payload.message);
         } else if (e.type === "BUZZER") {
           sound.update(running, e.payload);
         }
@@ -101,6 +105,7 @@ export default function SimulatorWindow() {
     async function launch() {
       const program = await invoke<Program | null>("take_simulator_launch");
       if (!program || disposed) return;
+      loadedRevision = null;
       setMessage(opening);
       clearTimeout(timer);
       timer = setTimeout(() => fail("Unity startup timeout"), 180000);
@@ -113,7 +118,7 @@ export default function SimulatorWindow() {
       pending = program;
       if (bridge) {
         if (ready) await bridge.request("RESET");
-        return start();
+        return prepare();
       }
       const sessionId = crypto.randomUUID();
       const info = await invoke<Host>("start_simulator_host", { sessionId, parentOrigin: location.origin });
@@ -160,7 +165,7 @@ export default function SimulatorWindow() {
       {message !== opening && <button className="mt-6 justify-self-center rounded-lg bg-teal-700 px-5 py-2"
         onClick={() => void getCurrentWindow().close()}>กลับไปที่ IDE</button>}
     </div>}
-    {!message && muted && <button className="absolute top-3 right-3 rounded bg-black/75 px-3 py-2"
+    {!message && muted && <button className="absolute top-3 left-1/2 -translate-x-1/2 rounded bg-black/75 px-3 py-2"
       onClick={() => void audio.unlock().then(() => setMuted(false)).catch(() => setMuted(true))}>เปิดเสียง</button>}
   </main>;
 }

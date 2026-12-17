@@ -1,4 +1,4 @@
-// Windows integration test. Requires a debug build, WebView2 and a free Vite port.
+// Windows integration test. Requires a debug build, WebView2 and a free Vite port or VIBE_REUSE_DEV_SERVER=1.
 import {createServer} from 'vite';
 import {createRequire} from 'node:module';
 import {spawn} from 'node:child_process';
@@ -30,12 +30,16 @@ function sample(columns){
   fs.writeFileSync(path.join(project,'simulation/main.sim.js'),'// @kidbright-simulation '+JSON.stringify(manifest)+'\n'+src);
   return bytes.flatMap(b=>Array.from({length:8},(_,y)=>(b>>y)&1)).join(',');
 }
-const server=await createServer({server:{host:'localhost',port:1420,strictPort:true}});
+const server=process.env.VIBE_REUSE_DEV_SERVER==='1'?null:await createServer({server:{host:'localhost',port:1420,strictPort:true}});
 const port=randomInt(32000,49000);
 let app,ide,player,browser;
 const shot=(p,name)=>p.screenshot({path:path.join(target,'run-sim-'+name+'.png'),timeout:8000});
 try{
-  await server.listen();
+  if (server) await server.listen();
+  else {
+    const dev=await fetch('http://localhost:1420/src/SimulatorWindow.tsx');
+    assert(dev.ok && (await dev.text()).includes('waitForPlay'), 'Expected the current IDE dev server');
+  }
   app=spawn(path.join(target,'debug/vibe-kidbright.exe'),[],{cwd:profile,windowsHide:true,stdio:'ignore',env:{
     ...process.env,APPDATA:profile,LOCALAPPDATA:profile,WEBVIEW2_USER_DATA_FOLDER:path.join(profile,'WebView'),
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-address=127.0.0.1 --remote-debugging-port='+port
@@ -74,6 +78,16 @@ try{
     assert.equal(await player.locator('textarea').count(),0);
     await wait(650);
   }
+  async function point(x,y) {
+    const box=await player.frameLocator('iframe').locator('canvas').first().boundingBox();
+    return [box.x+x*box.width,box.y+y*box.height];
+  }
+  async function toggle(type) {
+    const count=await player.evaluate(t=>window.trace.filter(e=>e.type===t).length,type);
+    await player.mouse.click(...await point(.956,.877),{delay:160});
+    await player.waitForFunction(({type,count})=>window.trace.filter(e=>e.type===type).length>count,{type,count},{timeout:9000});
+    await wait(600);
+  }
   async function press(expected,name){
     const canvas=await player.frameLocator('iframe').locator('canvas').first().boundingBox();
     console.log('SW2',canvas);
@@ -93,19 +107,41 @@ try{
   await player.getByText('กำลังเปิดตัวจำลอง…',{exact:true}).waitFor();
   await shot(player,'loading');
   await player.evaluate(()=>{window.trace=[];window.addEventListener('message',e=>{if(e.data?.protocolVersion===1)window.trace.push(e.data);});});
-  await player.waitForFunction(()=>window.trace?.some(e=>e.type==='RUN_STARTED'),null,{timeout:90000});
+  await player.waitForFunction(()=>window.trace?.some(e=>e.type==='PROGRAM_LOADED'),null,{timeout:90000});
   await ready();
+  await wait(4500);
+  await shot(player,'wiring');
+  await player.mouse.click(...await point(.113,.069),{delay:180});
+  await wait(600);
+  await shot(player,'accessories');
+  await player.mouse.click(...await point(.105,.351),{delay:180});
+  await wait(600);
+  await player.mouse.move(...await point(.825,.502));
+  await player.mouse.down();
+  await player.mouse.move(...await point(.667,.548),{steps:24});
+  await player.mouse.up();
+  await wait(10000);
+  await shot(player,'wired');
+  assert(!await player.evaluate(()=>window.trace.some(e=>['RUN_STARTED','RUN_ENDED','OUTPUT'].includes(e.type))));
+  await toggle('RUN_STARTED');
   await shot(player,'board');
   await press(hi,'hi');
+  await toggle('RUN_ENDED');
+  await shot(player,'stopped');
+  await toggle('RUN_STARTED');
   const ok=sample([62,65,65,65,62,0,127,8,20,34,65]);
   await ide.bringToFront();
   await ide.getByRole('button',{name:'Run Sim จาก Vibe Coder'}).click();
-  await player.waitForFunction(()=>window.trace.filter(e=>e.type==='RUN_STARTED').length>=2);
+  await player.waitForFunction(()=>window.trace.filter(e=>e.type==='PROGRAM_LOADED').length===2);
   await ready();
   const order=await player.evaluate(()=>window.trace.map(e=>e.type));
   console.log(order.join(' '));
   assert(order.indexOf('RUN_ENDED')>0 && order.indexOf('RUN_ENDED')<order.lastIndexOf('PROGRAM_LOADED'));
+  assert.equal(order.filter(t=>t==='RUN_STARTED').length,2);
+  assert.equal(order.filter(t=>t==='RUN_ENDED').length,2);
   assert.equal(ctx.pages().length,2);
+  await shot(player,'reloaded');
+  await toggle('RUN_STARTED');
   await press(ok,'ok');
   const hostUrl=await player.locator('iframe').getAttribute('src');
   const closed=player.waitForEvent('close');
@@ -135,6 +171,6 @@ try{
   throw e;
 }finally{
   if(app&&app.exitCode===null)app.kill();
-  await server.close();
+  await server?.close();
   await browser?.close().catch(()=>{});
 }

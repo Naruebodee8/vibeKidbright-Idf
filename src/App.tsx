@@ -1557,7 +1557,7 @@ function App({
           </div>
 
           <div className="p-2 text-sm font-medium mt-4" style={{ color: 'var(--text-muted)' }}>TOOLS</div>
-          <button onClick={runSim} className="w-full rounded-lg bg-teal-700 hover:bg-teal-800 text-white font-semibold p-2" aria-label="Run Sim">▶ Run Sim</button>
+          <button onClick={runSim} className="w-full rounded-lg bg-teal-700 hover:bg-teal-800 text-white font-semibold p-2" aria-label="Run Sim" title="เปิด Unity เพื่อต่ออุปกรณ์ แล้วกด ▶ ที่มุมขวาล่าง">Run Sim</button>
           <button onClick={() => setShowSimulator(true)} aria-label="ตัวอย่างและเครื่องมือจำลอง"
             className="w-full text-left p-2 rounded text-sm text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]">
             ตัวอย่างและเครื่องมือจำลอง

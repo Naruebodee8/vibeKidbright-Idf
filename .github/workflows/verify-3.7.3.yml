@@ -1,0 +1,45 @@
+name: Verify v3.7.3 test installers
+on:
+  push:
+    branches: ['release/3.7.3']
+    paths: ['scripts/verify-macos-dmg.sh', '.github/workflows/verify-3.7.3.yml']
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  verify:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # Recheck the original tag artifacts, without rebuilding or moving the tag.
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50052021767
+          name: Windows-x64-unsigned-test-a082aaf44a48cd8b8cbd92b47b335669dec18c42
+          path: windows
+      - name: Check Windows package types and record checksums
+        working-directory: windows
+        shell: bash
+        run: |
+          for installer in nsis/*3.7.3*.exe msi/*3.7.3*.msi; do
+            test -s "$installer"
+            file "$installer"
+            shasum -a 256 "$installer"
+          done
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50052021913
+          name: macOS-arm64-a082aaf44a48cd8b8cbd92b47b335669dec18c42
+          path: installer
+      - name: Verify and launch original Apple Silicon test package
+        shell: bash
+        run: |
+          (cd installer && shasum -a 256 -c SHA256SUMS-macos.txt)
+          bash scripts/verify-macos-dmg.sh installer/*.dmg false

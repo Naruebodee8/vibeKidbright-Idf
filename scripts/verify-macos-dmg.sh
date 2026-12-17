@@ -19,7 +19,7 @@ hdiutil detach "$mount"
 trap - EXIT
 executable=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")
 binary="$app/Contents/MacOS/$executable"
-lipo -verify_arch arm64 "$binary"
+lipo "$binary" -verify_arch arm64
 codesign --verify --deep --strict --verbose=2 "$app"
 codesign -dv --verbose=4 "$app" 2>&1 | grep -E 'Signature=|TeamIdentifier=|Authority='
 if [[ "${2:-false}" == true ]]; then

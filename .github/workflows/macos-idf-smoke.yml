@@ -2,7 +2,15 @@ name: macOS ESP-IDF firmware integration
 
 on:
   workflow_call:
+    inputs:
+      include_intel:
+        type: boolean
+        default: false
   workflow_dispatch:
+    inputs:
+      include_intel:
+        type: boolean
+        default: true
   pull_request:
     paths:
       - 'src-tauri/**'
@@ -19,11 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: macos-15
-            arch: arm64
-          - runner: macos-15-intel
-            arch: x86_64
+        include: ${{ fromJSON((inputs.include_intel || github.event_name == 'pull_request') && '[{"runner":"macos-15","arch":"arm64"},{"runner":"macos-15-intel","arch":"x86_64"}]' || '[{"runner":"macos-15","arch":"arm64"}]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     env:
@@ -44,7 +48,10 @@ jobs:
         with:
           workspaces: src-tauri -> target
       - name: Verify actual runner architecture
-        run: test "$(uname -m)" = "${{ matrix.arch }}"
+        run: |
+          sw_vers
+          xcodebuild -version
+          test "$(uname -m)" = "${{ matrix.arch }}"
       - name: Repair launcher syntax
         run: bash -n scripts/repair-macos-idf.command
       - name: Frontend checks

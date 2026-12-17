@@ -3,40 +3,37 @@ name: Build macOS Installer
 on:
   push:
     tags: [ 'v*' ]
+    branches: [ 'ci/macos-arm64-*' ]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   native-idf-check:
     uses: ./.github/workflows/macos-idf-smoke.yml
+    with:
+      include_intel: false
     permissions:
       contents: read
   build:
-    needs: native-idf-check
-    runs-on: macos-latest
+    runs-on: macos-15
+    outputs:
+      signed: ${{ steps.signing.outputs.signed }}
+      version: ${{ steps.get_version.outputs.VERSION }}
     env:
-      HAS_APPLE_CERT: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.KEYCHAIN_PASSWORD != '' }}
+      HAS_APPLE_CERT: ${{ github.ref_type == 'tag' && secrets.APPLE_SIGNING_IDENTITY != '' && secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.KEYCHAIN_PASSWORD != '' }}
       HAS_APPLE_NOTARY_CREDENTIALS: ${{ secrets.APPLE_ID != '' && secrets.APPLE_ID_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
     steps:
+      - name: Record build platform
+        run: |
+          sw_vers
+          xcodebuild -version
+          test "$(uname -m)" = arm64
       - name: Checkout main repository
         uses: actions/checkout@v4
         with:
           path: main_repo
-
-      - name: Checkout external knowledge_base repo
-        uses: actions/checkout@v4
-        with:
-          repository: Natthaphon-SNT/Knowledge
-          path: external_repo
-
-      - name: Extract external knowledge_base.zip
-        run: |
-          ZIP="external_repo/knowledge_base.zip"
-          if [ ! -f "$ZIP" ]; then echo "ไม่พบไฟล์ $ZIP"; exit 1; fi
-          mkdir -p external_repo/extracted
-          unzip -o "$ZIP" -d external_repo/extracted
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -48,7 +45,7 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: aarch64-apple-darwin
 
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
@@ -63,34 +60,10 @@ jobs:
         working-directory: main_repo
         run: npm run check:public
 
-      - name: Merge knowledge_base from both repos
-        run: |
-          DST="main_repo/resources/knowledge_base"
-          mkdir -p "$DST"
-
-          sync_kb() {
-            SRC="$1"
-            if [ ! -d "$SRC" ]; then echo "Skipping $SRC (not found)"; return; fi
-            # Keep this allowlist in sync with bundleExtensions in scripts/check-public.mjs.
-            find "$SRC" -type f | while IFS= read -r FILE; do
-              case "${FILE##*.}" in
-                c|h|jpeg|jpg|md|pdf|png|txt|webp) ;;
-                *) continue ;;
-              esac
-              REL="${FILE#$SRC/}"
-              DST_FILE="$DST/$REL"
-              mkdir -p "$(dirname "$DST_FILE")"
-              cp "$FILE" "$DST_FILE"
-            done
-          }
-
-          sync_kb "external_repo/extracted/knowledge_base"
-          sync_kb "main_repo/knowledge_base"
-          echo "Merge complete -> $DST"
-
+      # Bundle only the audited resources from this commit (check:hotfix compares source bytes).
       - name: Verify clean installer resources
         working-directory: main_repo
-        run: npm run check:bundle
+        run: npm run check:hotfix && npm run check:bundle
 
       - name: Get app version from tauri.conf.json
         id: get_version
@@ -104,7 +77,7 @@ jobs:
       # ─── Code Signing Setup (ต้องการ Apple Developer secrets) ────────────────
       # ถ้าไม่มี secrets เหล่านี้ step นี้จะถูกข้ามไปโดยอัตโนมัติ
       - name: Import Apple Developer Certificate
-        if: ${{ env.HAS_APPLE_CERT == 'true' }}
+        if: env.HAS_APPLE_CERT == 'true' && env.HAS_APPLE_NOTARY_CREDENTIALS == 'true'
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -123,7 +96,7 @@ jobs:
             -P "$APPLE_CERTIFICATE_PASSWORD" \
             -T /usr/bin/codesign \
             -T /usr/bin/productsign
-          security list-keychain -d user -s "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH"
           security set-key-partition-list \
             -S apple-tool:,apple: \
             -s -k "$KEYCHAIN_PASSWORD" \
@@ -139,51 +112,100 @@ jobs:
       # ─── Run Rust Unit Tests ──────────────────────────────────────────────────
       - name: Run Rust unit tests
         working-directory: main_repo/src-tauri
-        run: cargo test --lib -- --nocapture
+        run: cargo test --locked --lib
 
-      # ─── Build Tauri App ──────────────────────────────────────────────────────
-      - name: Build Tauri App (Universal Binary — Apple Silicon + Intel)
-        uses: tauri-apps/tauri-action@v0
+      - name: Select distribution or ad hoc test signing
+        id: signing
+        run: |
+          if [[ "$HAS_APPLE_CERT" == true && "$HAS_APPLE_NOTARY_CREDENTIALS" == true ]]; then
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Test artifact only. Developer ID or notary credentials missing or not a tag."
+          fi
+
+      - name: Build Apple Silicon test DMG
+        if: steps.signing.outputs.signed != 'true'
+        working-directory: main_repo
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # ตัวแปรสำหรับ Apple signing (ถ้าตั้งค่าไว้)
+          APPLE_SIGNING_IDENTITY: '-'
+        run: npm run tauri build -- --ci --target aarch64-apple-darwin --bundles dmg -- --locked
+
+      - name: Build and sign Apple Silicon distribution
+        if: steps.signing.outputs.signed == 'true'
+        working-directory: main_repo
+        env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_ID_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        with:
-          projectPath: main_repo
-          args: --target universal-apple-darwin
-
-      # ─── Notarize ไฟล์ DMG (ต้องการ Apple ID secrets) ───────────────────────
-      - name: Notarize DMG with Apple Notary Service
-        if: ${{ env.HAS_APPLE_NOTARY_CREDENTIALS == 'true' }}
         run: |
-          DMG=$(find main_repo/src-tauri/target/universal-apple-darwin/release/bundle/dmg -name "*.dmg" | head -1)
-          if [ -z "$DMG" ]; then
-            echo "❌ ไม่พบไฟล์ .dmg"
-            exit 1
-          fi
-          echo "📦 Notarizing: $DMG"
-          xcrun notarytool submit "$DMG" \
-            --apple-id "${{ secrets.APPLE_ID }}" \
-            --password "${{ secrets.APPLE_ID_PASSWORD }}" \
-            --team-id "${{ secrets.APPLE_TEAM_ID }}" \
-            --wait \
-            --timeout 30m
-          xcrun stapler staple "$DMG"
-          echo "✅ Notarization complete"
+          npm run tauri build -- --ci --target aarch64-apple-darwin --bundles dmg -- --locked
+          dmg=(src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg)
+          test "${#dmg[@]}" = 1
+          xcrun notarytool submit "${dmg[0]}" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" --wait --timeout 30m
+          xcrun stapler staple "${dmg[0]}"
+          xcrun stapler validate "${dmg[0]}"
 
-      # ─── Release ─────────────────────────────────────────────────────────────
-      - name: Create Release
+      - name: Remove temporary signing keychain
+        if: always() && env.HAS_APPLE_CERT == 'true' && env.HAS_APPLE_NOTARY_CREDENTIALS == 'true'
+        run: security delete-keychain "$RUNNER_TEMP/build.keychain" || true
+
+      - name: Checksum final DMG
+        working-directory: main_repo/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg
+        run: |
+          shasum -a 256 *.dmg > SHA256SUMS-macos.txt
+          sw_vers > build-host.txt
+          uname -m >> build-host.txt
+          echo "commit=$GITHUB_SHA distribution=${{ steps.signing.outputs.signed }}" >> build-host.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macOS-arm64-${{ github.sha }}
+          path: main_repo/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*
+          if-no-files-found: error
+
+  install:
+    needs: build
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: macOS-arm64-${{ github.sha }}
+          path: installer
+      - name: Verify downloaded DMG, copy and launch in a new runner
+        shell: bash
+        run: |
+          (cd installer && shasum -a 256 -c SHA256SUMS-macos.txt)
+          bash scripts/verify-macos-dmg.sh installer/*.dmg "${{ needs.build.outputs.signed }}" | tee installation.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macOS-arm64-installation-${{ github.sha }}
+          path: installation.txt
+
+  release:
+    needs: [build, install, native-idf-check]
+    if: github.ref_type == 'tag' && needs.build.outputs.signed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: macOS-arm64-${{ github.sha }}
+          path: installer
+      - name: Attach verified DMG to draft
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.get_version.outputs.TAG }}
+          tag_name: ${{ github.ref_name }}
           target_commitish: ${{ github.sha }}
           make_latest: false
-          name: 'VibeKidbright IDE ${{ steps.get_version.outputs.TAG }}'
-          body_path: main_repo/docs/releases/${{ steps.get_version.outputs.VERSION }}.md
+          name: 'VibeKidbright IDE ${{ github.ref_name }}'
+          body_path: docs/releases/${{ needs.build.outputs.version }}.md
           draft: true
-          prerelease: false
+          fail_on_unmatched_files: true
           files: |
-            main_repo/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+            installer/*.dmg
+            installer/SHA256SUMS-macos.txt

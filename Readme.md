@@ -21,6 +21,6 @@ cargo check --locked --manifest-path src-tauri/Cargo.toml
 npm run tauri -- build --ci
 ```
 
-Push a version tag such as `v3.7.2` to run the Windows and macOS installer workflows. Both attach artifacts to the same **draft** release without changing the latest public release. macOS packaging waits for native Intel and Apple Silicon SDK installation and firmware-build checks. Signing/notarization requires the corresponding repository secrets.
+The [macOS build and release guide](docs/macos-installer-setup.md) covers Apple Silicon DMGs and the separate Intel SDK probe. Test builds stay in Actions. Only a version tag with verified Developer ID signing, notarization, installation and firmware checks can attach the macOS package to the shared draft release.
 
 Local verification was performed on Windows. Actual macOS installer/firmware results must be read from Actions for the release tag. GUI installation, upgrades and Flash on real hardware still require hands-on verification before public distribution. ESP-IDF is downloaded separately from the IDE installer.

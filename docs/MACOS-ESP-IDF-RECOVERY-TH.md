@@ -17,7 +17,7 @@
 - Build ส่ง argument array ไป backend โดยตรง Backend/AI runner ใช้ environment จาก official export รวม CMake.app/Contents/bin, virtualenv และ ROM paths
 - Stop/Cancel installer ยุติ process group ทั้งต้นไม้บน Unix มี regression test สำหรับ process ลูกที่รันต่อ
 - กรอง debug-console และ Bluetooth-Incoming-Port ออกจากตัวเลือกพอร์ต Mac ให้ผู้ใช้เลือก USB board port จริง
-- เพิ่ม CI บน `macos-15` (Apple Silicon) และ `macos-15-intel` เรียก installer ชุดเดียวกับแอป แล้ว Build firmware คู่ C/JS สองโปรเจกต์ (LED/ปุ่ม/USB/buzzer และ Analog ADC) ตรวจ .bin โดยไม่ Flash; การสร้าง DMG ต้องผ่านงานนี้ก่อน
+- เพิ่ม CI บน `macos-15` (Apple Silicon) และ `macos-15-intel` เรียก installer ชุดเดียวกับแอป แล้ว Build firmware คู่ C/JS สองโปรเจกต์ (LED/ปุ่ม/USB/buzzer และ Analog ADC) ตรวจ .bin โดยไม่ Flash; ตรวจ Intel แยกได้จาก workflow_dispatch และใช้ผล arm64 สำหรับ release
 
 Prerequisites: Xcode Command Line Tools และ Python 3.10+ ที่ตรงสถาปัตยกรรม (แนะนำ 3.12) หากใช้ Homebrew ให้ติดตั้ง `python@3.12` ตัวแอปไม่ติดตั้ง Homebrew หรือขอสิทธิ์ admin แทนผู้ใช้ ต้องมีพื้นที่ว่างตาม preflight และ SDK/โปรเจกต์ต้องไม่มีช่องว่างใน full path
 
@@ -46,7 +46,7 @@ bash "$HOME/Downloads/VibeKidbright-Mac-Repair/repair-macos-idf.command" "/Appli
 
 ## ผู้ดูแลซอฟต์แวร์: สร้าง DMG รุ่นแก้ไข
 
-นำแพตช์และไฟล์ source ที่เกี่ยวข้องทั้งหมดขึ้น branch ที่จะ build แล้วเรียก workflow `Build macOS Installer` งานนี้ต้องรอ reusable workflow `macOS ESP-IDF firmware integration` ผ่านทั้งสอง CPU ก่อนจึงจะสร้าง Universal DMG ตาม workflow เดิม
+ดู [ขั้นตอน build และ release สำหรับ Apple Silicon](macos-installer-setup.md) งานสร้าง DMG กับงานตรวจ ESP-IDF ทำคู่กัน ต้องผ่านทั้งสองงานและตรวจแพ็กเกจที่ดาวน์โหลดก่อนแนบไฟล์ใน Draft Release
 
 รัน smoke โดยตรงบน Mac ได้ด้วย:
 

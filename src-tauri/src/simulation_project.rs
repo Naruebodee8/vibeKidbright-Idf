@@ -96,6 +96,14 @@ fn firmware_snapshot(
     scope: &PathScope,
     proposed: &BTreeMap<PathBuf, String>,
 ) -> Result<BTreeMap<String, String>, String> {
+    snapshot_for_manifest(scope, proposed, None)
+}
+
+fn snapshot_for_manifest(
+    scope: &PathScope,
+    proposed: &BTreeMap<PathBuf, String>,
+    expected: Option<&BTreeMap<String, String>>,
+) -> Result<BTreeMap<String, String>, String> {
     fn walk(
         scope: &PathScope,
         dir: &Path,
@@ -191,7 +199,21 @@ fn firmware_snapshot(
     }
     Ok(files
         .into_iter()
-        .map(|(path, bytes)| (path, hash(&bytes)))
+        .map(|(path, bytes)| {
+            let raw = hash(&bytes);
+            // V1 manifests may contain a byte-exact config digest. Accept an
+            // exact match first. Only normalize line endings in IDF defaults.
+            if matches!(path.as_str(), "sdkconfig.defaults" | "sdkconfig.defaults.esp32" | "sdkconfig.defaults.esp32s3")
+                && expected.and_then(|m| m.get(&path)) != Some(&raw)
+            {
+                if let Ok(text) = std::str::from_utf8(&bytes) {
+                    let lf = text.replace("\r\n", "\n");
+                    let canonical = format!("{}\n", lf.trim_end_matches('\n'));
+                    return (path, hash(canonical.as_bytes()));
+                }
+            }
+            (path, raw)
+        })
         .collect())
 }
 
@@ -257,8 +279,11 @@ pub(crate) fn load(scope: &PathScope, pending: &[String]) -> Result<ProjectSimul
                 .into(),
         );
     }
-    if manifest.firmware != firmware_snapshot(scope, &BTreeMap::new())? {
-        return Err("firmware เปลี่ยนหลังสร้างไฟล์จำลอง ให้ AI อัปเดต simulation/main.sim.js ให้ตรงกับโค้ดล่าสุดก่อน Run Sim".into());
+    let current = snapshot_for_manifest(scope, &BTreeMap::new(), Some(&manifest.firmware))?;
+    if let Some(path) = current.keys().chain(manifest.firmware.keys())
+        .find(|p| current.get(*p) != manifest.firmware.get(*p))
+    {
+        return Err(format!("ไฟล์ firmware เปลี่ยนหลังสร้างไฟล์จำลอง ({path}) ให้ Vibe Coder อัปเดต simulation/main.sim.js แล้วกด Run Sim อีกครั้ง"));
     }
     if let Some(port)=crate::hardware_contract::load(&scope.root)? {
         crate::hardware_contract::check(&scope.root,crate::hardware_contract::Requirements{fan:Some(port),simulation:true,..Default::default()})?;
@@ -421,6 +446,31 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.root);
         }
+    }
+    #[test]
+    fn defaults_ignore_final_newlines_but_detect_config_changes() {
+        let f = Fixture::new();
+        let path = f.root.join("sdkconfig.defaults");
+        let config = "CONFIG_IDF_TARGET=\"esp32\"\nCONFIG_FREERTOS_HZ=1000\n";
+        std::fs::write(&path, config).unwrap();
+        f.stamp(&BTreeMap::new());
+        std::fs::write(&path, format!("{config}\n\n")).unwrap();
+        load(&f.scope, &[]).unwrap();
+        f.stamp(&BTreeMap::new());
+        std::fs::write(&path, config.replace('\n', "\r\n")).unwrap();
+        load(&f.scope, &[]).unwrap();
+        std::fs::write(&path, config.replace("1000", "100")).unwrap();
+        assert!(load(&f.scope, &[]).unwrap_err().contains("sdkconfig.defaults"));
+        std::fs::remove_file(path).unwrap();
+        assert!(load(&f.scope, &[]).unwrap_err().contains("sdkconfig.defaults"));
+    }
+    #[test]
+    #[ignore = "Set VIBE_SIM_PROJECT to a local paired project to check it read-only"]
+    fn check_local_pair() {
+        let root = PathBuf::from(std::env::var_os("VIBE_SIM_PROJECT").unwrap());
+        let scope = PathScope::new(&root).unwrap();
+        load(&scope, &[]).unwrap();
+        verify_generated_program(&root).unwrap();
     }
     #[test]
     fn pairs_unicode_firmware_and_rejects_content_changes_added_headers_and_source_tampering() {
@@ -661,7 +711,7 @@ pub(crate) fn verify_generated_program(project:&Path)->Result<serde_json::Value,
     let companion=effective_source(&scope,&proposed,SOURCE_PATH)?;
     let (header,body)=companion.split_once('\n').ok_or("Generate a revision-paired simulation companion first")?;
     let manifest:Manifest=serde_json::from_str(header.strip_prefix(PREFIX).ok_or("Missing companion revision metadata")?).map_err(|_|"Invalid companion revision metadata")?;
-    if manifest.version!=1||manifest.runtime!=RUNTIME||manifest.source_sha256!=hash(body.as_bytes())||manifest.firmware!=firmware_snapshot(&scope,&proposed)?{
+    if manifest.version!=1||manifest.runtime!=RUNTIME||manifest.source_sha256!=hash(body.as_bytes())||manifest.firmware!=snapshot_for_manifest(&scope,&proposed,Some(&manifest.firmware))?{
         return Err("Firmware/simulation revisions do not match the current/proposed code. Finish firmware changes, then regenerate the companion before reporting completion.".into());
     }
     crate::simulation_validation::require_device_output(body)?;

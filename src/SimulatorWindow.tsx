@@ -14,6 +14,7 @@ function explain(reason: unknown) {
     return "ไม่มีไฟล์จำลองในโปรเจกต์นี้ ให้ Vibe Coder สร้างไฟล์จำลอง แล้วกด Run Sim อีกครั้ง";
   if (message.includes("เลือกโปรเจกต์")) return "เปิดโปรเจกต์ก่อน แล้วกด Run Sim อีกครั้ง";
   if (message.includes("Diff")) return "มีไฟล์รอตรวจรับ กลับไปเลือก Keep หรือ Undo แล้วกด Run Sim อีกครั้ง";
+  if (message.startsWith("ไฟล์ firmware เปลี่ยน") || message.startsWith("ไฟล์จำลองถูกแก้")) return message;
   if (/firmware|รุ่น|metadata|ถูกแก้/.test(message))
     return "ไฟล์จำลองไม่ตรงกับโปรเจกต์ ให้ Vibe Coder สร้างไฟล์จำลองใหม่ แล้วกด Run Sim อีกครั้ง";
   if (message.includes("บันทึกไฟล์")) return "บันทึกไฟล์ไม่สำเร็จ ตรวจสิทธิ์เขียนไฟล์แล้วกด Run Sim อีกครั้ง";

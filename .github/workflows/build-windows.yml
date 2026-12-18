@@ -174,7 +174,7 @@ jobs:
       - name: Mark unsigned test build
         if: steps.certificate.outputs.valid != 'true'
         run: |
-          Write-Output "::warning::Unsigned test installers only. No Windows assets will be attached to the release."
+          Write-Output "::warning::Unsigned test installers only. Not for stable distribution."
           "Unsigned test build only. Check CERT_PFX_BASE64 and CERT_PASSWORD before distribution." >> $env:GITHUB_STEP_SUMMARY
 
       - uses: actions/upload-artifact@v4
@@ -185,6 +185,23 @@ jobs:
           path: |
             main_repo/src-tauri/target/release/bundle/nsis/*.exe
             main_repo/src-tauri/target/release/bundle/msi/*.msi
+
+      - name: Stage Windows test installers in the requested 3.7.4 preview draft
+        if: github.ref == 'refs/tags/v3.7.4' && steps.certificate.outputs.valid != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $draft = gh release view v3.7.4 --repo "$env:GITHUB_REPOSITORY" --json isDraft,isPrerelease | ConvertFrom-Json
+          if (!$draft.isDraft -or !$draft.isPrerelease) { throw 'Expected a draft prerelease' }
+          $bundle = 'main_repo/src-tauri/target/release/bundle'
+          $files = foreach ($pattern in 'nsis/*3.7.4*x64*.exe','msi/*3.7.4*x64*.msi') {
+            $item = @(Get-ChildItem "$bundle/$pattern" -File)
+            if ($item.Count -ne 1) { throw "Expected one $pattern" }
+            Write-Host "$pattern SHA256 $((Get-FileHash $item[0].FullName).Hash)"
+            $item[0].FullName
+          }
+          gh release upload v3.7.4 @files --repo "$env:GITHUB_REPOSITORY"
 
       - name: Create Release
         if: steps.certificate.outputs.valid == 'true'

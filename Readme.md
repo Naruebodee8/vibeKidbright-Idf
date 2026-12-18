@@ -1,8 +1,8 @@
-# VibeKidbright IDE 3.7.3
+# VibeKidbright IDE 3.7.4
 
 ESP-IDF IDE and AI assistant for classic KidBright32 boards, with a local Unity simulator. This release includes the existing board Build/Flash workflow, paired C/JavaScript generation, simulator validation and native macOS SDK installation.
 
-- [Release notes](docs/releases/3.7.3.md)
+- [Release notes](docs/releases/3.7.4.md)
 - [Local simulator guide](docs/LOCAL-SIMULATOR-3.7.1-TH.md)
 - [macOS setup and recovery](docs/MACOS-ESP-IDF-RECOVERY-TH.md)
 

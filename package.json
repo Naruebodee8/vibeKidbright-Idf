@@ -12,7 +12,7 @@
     "build": "tsc && vite build",
     "build:release": "npm run check:hotfix && npm run check:public && npm run check:bundle && npm run build",
     "preview": "vite preview",
-    "tauri": "tauri",
+    "tauri": "node scripts/tauri.mjs",
     "check:public": "node scripts/check-public.mjs",
     "check:bundle": "node scripts/check-public.mjs --bundle",
     "test": "vitest run",
